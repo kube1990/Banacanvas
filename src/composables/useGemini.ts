@@ -82,7 +82,7 @@ export function useGemini() {
       headers: {
         'x-goog-api-key': apiKeyStore.geminiKey,
         'Content-Type': 'application/json',
-        'Api-Revision': '2026-05-20',
+        // Do not send Api-Revision: browser CORS preflight can reject this legacy header.
       },
       signal,
       body: JSON.stringify({
