@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { Popover, PopoverButton, PopoverPanel } from '@headlessui/vue'
-import { MINIMAX_H3_IMAGE_MODEL, getAspectRatios, getImageSizes, getResolution, getUnsupportedImageSizes, getThinkingLevels, supportsGoogleSearch, supportsImageConfiguration, supportsImageQuality, supportsSeedParameter, isMaiImageModel, isMaiImage27Model, isGptImageModel, getImageQualities, resolveImageQuality, supportsMaiTransparentBackground, MODEL_PRICING } from '../config/models'
+import { GEMINI_NANO_BANANA_2_1_MODEL, MINIMAX_H3_IMAGE_MODEL, getAspectRatios, getImageSizes, getResolution, getUnsupportedImageSizes, getThinkingLevels, supportsGoogleSearch, supportsImageConfiguration, supportsImageQuality, supportsSeedParameter, isMaiImageModel, isMaiImage27Model, isGptImageModel, getImageQualities, resolveImageQuality, supportsMaiTransparentBackground, MODEL_PRICING } from '../config/models'
 import { estimateConfigCost, formatCost, isImageSizeConfigurable } from '../generationSpec'
 import type { GenerationConfig, DownloadFormat, ImageQuality, Provider } from '../types'
 import type { MessageKey } from '../i18n/messages'
@@ -240,6 +240,30 @@ const referenceSizeEstimate = computed(() => props.provider === 'openrouter' || 
           :class="[
             'pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out',
             config.googleSearch ? 'translate-x-4' : 'translate-x-0',
+          ]"
+        />
+      </button>
+    </div>
+
+    <!-- Explicit Image Search for Nano Banana 2.1 -->
+    <div v-if="props.provider === 'gemini' && props.modelId === GEMINI_NANO_BANANA_2_1_MODEL" class="flex items-center justify-between">
+      <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
+        {{ t('googleImageSearch') }}
+      </label>
+      <button
+        role="switch"
+        :aria-label="t('googleImageSearch')"
+        :aria-checked="Boolean(config.googleImageSearch)"
+        @click="config = { ...config, googleImageSearch: !config.googleImageSearch }"
+        :class="[
+          'relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-violet-500 focus:ring-offset-2 dark:focus:ring-offset-gray-900',
+          config.googleImageSearch ? 'bg-violet-600' : 'bg-gray-300 dark:bg-gray-700',
+        ]"
+      >
+        <span
+          :class="[
+            'pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out',
+            config.googleImageSearch ? 'translate-x-4' : 'translate-x-0',
           ]"
         />
       </button>

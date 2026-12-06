@@ -1,6 +1,7 @@
 import { ref, watch } from 'vue'
 import {
   DEFAULT_MODEL,
+  GEMINI_NANO_BANANA_2_1_MODEL,
   AVAILABLE_MODELS,
   getModelsForProvider,
   getThinkingLevels,
@@ -85,6 +86,10 @@ function normalizeConfig(base: GenerationConfig, model: ModelOption, previousMod
     newConfig.googleSearch = false
   }
 
+  if (model.provider !== 'gemini' || model.id !== GEMINI_NANO_BANANA_2_1_MODEL) {
+    delete newConfig.googleImageSearch
+  }
+
   if (!supportsSeedParameter(model.id)) {
     delete newConfig.seed
   }
@@ -115,6 +120,7 @@ export function useGenerationParams() {
     seed: persisted.config.seed,
     thinkingLevel: persisted.config.thinkingLevel ?? 'MINIMAL',
     googleSearch: persisted.config.googleSearch ?? false,
+    googleImageSearch: persisted.config.googleImageSearch ?? false,
     webGrounding: persisted.config.webGrounding ?? false,
     batchSize: persisted.config.batchSize ?? 1,
   }, persistedModel, persisted.modelId))
@@ -134,6 +140,7 @@ export function useGenerationParams() {
         seed: config.value.seed,
         thinkingLevel: config.value.thinkingLevel,
         googleSearch: config.value.googleSearch,
+        googleImageSearch: config.value.googleImageSearch,
         webGrounding: config.value.webGrounding,
         batchSize: config.value.batchSize,
       },

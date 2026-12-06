@@ -2,7 +2,7 @@ import { ref } from 'vue'
 import type { GoogleGenAI } from '@google/genai'
 import { useApiKeyStore } from '../stores/apiKey'
 import type { GenerationConfig, GenerationResult, InputImage, UsageInfo } from '../types'
-import { MODEL_PRICING } from '../config/models'
+import { GEMINI_NANO_BANANA_2_1_MODEL, MODEL_PRICING } from '../config/models'
 import { useI18n } from './useI18n'
 import { isAbortError } from '../abort'
 
@@ -62,6 +62,104 @@ export function useGemini() {
     return apiConfig
   }
 
+
+  // Use the same explicit Interactions API search route verified in Colab.
+  // No fallback retry: each request may incur charges.
+  function usesInteractions(config: GenerationConfig) {
+    return config.model === GEMINI_NANO_BANANA_2_1_MODEL &&
+      (config.googleSearch || config.googleImageSearch)
+  }
+
+  async function generateWithSearch(
+    images: InputImage[], prompt: string, config: GenerationConfig, signal: AbortSignal,
+  ): Promise<GenerationResult> {
+    const searchTypes = [
+      ...(config.googleSearch ? ['web_search'] : []),
+      ...(config.googleImageSearch ? ['image_search'] : []),
+    ]
+    const response = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
+      method: 'POST',
+      headers: {
+        'x-goog-api-key': apiKeyStore.geminiKey,
+        'Content-Type': 'application/json',
+        'Api-Revision': '2026-05-20',
+      },
+      signal,
+      body: JSON.stringify({
+        model: config.model,
+        input: [
+          { type: 'text', text: prompt },
+          ...images.map(img => ({ type: 'image', mime_type: img.mimeType, data: img.base64 })),
+        ],
+        tools: [{ type: 'google_search', search_types: searchTypes }],
+        response_format: {
+          type: 'image',
+          aspect_ratio: config.aspectRatio ?? '1:1',
+          image_size: config.imageSize ?? '1K',
+        },
+        ...(config.thinkingLevel ? { generation_config: { thinking_level: config.thinkingLevel.toLowerCase() } } : {}),
+        store: false,
+      }),
+    })
+    if (!response.ok) {
+      const body = await response.json().catch(() => null)
+      throw new Error('Gemini Interactions HTTP ' + response.status + ': ' +
+        (body?.error?.message ?? response.statusText))
+    }
+    const result = await response.json()
+    let imageBase64 = ''
+    let imageMimeType = ''
+    const outputText: string[] = []
+    const steps = Array.isArray(result.steps) ? result.steps : []
+    for (const step of steps) {
+      if (step.type !== 'model_output') continue
+      for (const block of step.content ?? []) {
+        if (block.type === 'image' && block.data) {
+          imageBase64 = block.data
+          imageMimeType = block.mime_type ?? 'image/png'
+        } else if (block.type === 'text' && block.text) {
+          outputText.push(block.text)
+        }
+      }
+    }
+    const diagnostics: string[] = ['Search diagnostics (API):']
+    for (const searchType of searchTypes) {
+      const calls = steps.filter((s: any) => s.type === 'google_search_call' && s.search_type === searchType)
+      const completed = calls.filter((call: any) => steps.some((s: any) =>
+        s.type === 'google_search_result' && s.call_id === call.id && s.is_error === false))
+      diagnostics.push(searchType + ': ' + (completed.length > 0
+        ? 'completed (' + completed.length + ')' : calls.length > 0 ? 'called; success not confirmed' : 'not confirmed'))
+      for (const call of calls) {
+        if (Array.isArray(call.arguments?.queries)) {
+          for (const query of call.arguments.queries) diagnostics.push('• ' + String(query))
+        }
+      }
+    }
+    if (!imageBase64) throw new Error(t('noImageGenerated') + '\n' + diagnostics.join('\n'))
+    let usage: UsageInfo | undefined
+    const u = result.usage
+    if (u) {
+      const promptTokens = u.total_input_tokens ?? 0
+      const outputTokens = u.total_output_tokens ?? 0
+      const thoughtTokens = u.total_thought_tokens ?? 0
+      const imageTokens = (u.output_tokens_by_modality ?? [])
+        .filter((m: any) => m.modality === 'image')
+        .reduce((sum: number, m: any) => sum + (m.tokens ?? 0), 0)
+      const pricing = MODEL_PRICING[config.model]
+      // Estimate excludes search charges; reported separately in diagnostics.
+      const estimatedCost = pricing && imageTokens > 0
+        ? (promptTokens * pricing.inputText + imageTokens * pricing.outputImage +
+          (Math.max(0, outputTokens - imageTokens) + thoughtTokens) * pricing.outputText) / 1_000_000
+        : undefined
+      usage = { promptTokenCount: promptTokens, candidatesTokenCount: outputTokens,
+        thoughtsTokenCount: thoughtTokens, totalTokenCount: u.total_tokens ?? promptTokens + outputTokens + thoughtTokens,
+        estimatedCost }
+      diagnostics.push('Search calls: ' + (u.grounding_tool_count?.find((m: any) => m.type === 'google_search')?.count ?? 'not reported'))
+      diagnostics.push('Cost estimate excludes search charges.')
+    }
+    return { imageBase64, imageMimeType, textResponse: [...outputText, ...diagnostics].join('\n'), usage }
+  }
+
   async function generateImage(
     prompt: string,
     config: GenerationConfig,
@@ -78,6 +176,7 @@ export function useGemini() {
     const signal = externalSignal ?? abortController!.signal
 
     try {
+      if (usesInteractions(config)) return await generateWithSearch([], prompt, config, signal)
       const apiConfig = buildApiConfig(config)
       apiConfig.abortSignal = signal
 
@@ -128,6 +227,7 @@ export function useGemini() {
     const signal = externalSignal ?? abortController!.signal
 
     try {
+      if (usesInteractions(config)) return await generateWithSearch(images, prompt, config, signal)
       const apiConfig = buildApiConfig(config)
       apiConfig.abortSignal = signal
 

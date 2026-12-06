@@ -43,6 +43,7 @@ export interface GenerationConfig {
   personGeneration?: 'ALLOW_ALL' | 'ALLOW_ADULT' | 'ALLOW_NONE'
   thinkingLevel?: 'MINIMAL' | 'MEDIUM' | 'HIGH'
   googleSearch?: boolean
+  googleImageSearch?: boolean
   webGrounding?: boolean
   batchSize?: number
 }
