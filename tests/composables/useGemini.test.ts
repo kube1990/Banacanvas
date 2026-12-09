@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useGemini } from '../../src/composables/useGemini'
 import { useApiKeyStore } from '../../src/stores/apiKey'
-import { AVAILABLE_MODELS, GEMINI_FLASH_IMAGE_MODEL } from '../../src/config/models'
+import { AVAILABLE_MODELS, GEMINI_FLASH_IMAGE_MODEL, GEMINI_NANO_BANANA_3_MODEL } from '../../src/config/models'
 import type { GenerationConfig } from '../../src/types'
 import { IMAGE_B64, en, inputImage, waitForAbort } from '../helpers'
 
@@ -43,6 +43,31 @@ beforeEach(() => {
 })
 
 describe('request building', () => {
+  it('requests Nano Banana 3 without silently falling back and reports the returned model version', async () => {
+    sdk.generateContentStream.mockResolvedValue(stream({ ...chunkWith(imagePart(IMAGE_B64)), modelVersion: 'gemini-nano-banana-3' }))
+    const result = await useGemini().generateImage('a cat', config({ model: GEMINI_NANO_BANANA_3_MODEL, imageSize: '2K', thinkingLevel: 'HIGH' }))
+    expect(lastCall().model).toBe(GEMINI_NANO_BANANA_3_MODEL)
+    expect(result.textResponse).toContain('Returned model version: gemini-nano-banana-3')
+  })
+
+  it('sends both explicit search types and reference images to Nano Banana 3', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({
+      model: GEMINI_NANO_BANANA_3_MODEL,
+      steps: [{ type: 'model_output', content: [{ type: 'image', data: IMAGE_B64, mime_type: 'image/png' }] }],
+    }) })
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const result = await useGemini().editImage([inputImage(0)], 'a cat', config({ model: GEMINI_NANO_BANANA_3_MODEL, googleSearch: true, googleImageSearch: true, imageSize: '2K', aspectRatio: '9:16', thinkingLevel: 'HIGH' }))
+      const body = JSON.parse(fetchMock.mock.calls[0][1].body)
+      expect(body.model).toBe(GEMINI_NANO_BANANA_3_MODEL)
+      expect(body.tools).toEqual([{ type: 'google_search', search_types: ['web_search', 'image_search'] }])
+      expect(body.response_format).toMatchObject({ image_size: '2K', aspect_ratio: '9:16' })
+      expect(body.input[1].type).toBe('image')
+      expect(result.textResponse).toContain('Returned model: gemini-nano-banana-3')
+      expect(sdk.generateContentStream).not.toHaveBeenCalled()
+    } finally { vi.unstubAllGlobals() }
+  })
+
   it('maps config to the Gemini API request', async () => {
     sdk.generateContentStream.mockResolvedValue(stream(chunkWith(imagePart(IMAGE_B64))))
 

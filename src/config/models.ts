@@ -3,6 +3,7 @@ import type { ImageQuality, ModelOption, Provider } from '../types'
 // Canonical model IDs — avoid scattering magic strings across capability helpers
 export const MINIMAX_H3_IMAGE_MODEL = 'minimax/minimax-h3-image'
 export const RECRAFT_V4_1_FLASH_V2_MODEL = 'recraft/recraft-v4.1-flash-v2'
+export const GEMINI_NANO_BANANA_3_MODEL = 'gemini-nano-banana-3'
 export const GEMINI_NANO_BANANA_2_1_MODEL = 'gemini-nano-banana-2.1'
 export const GEMINI_FLASH_IMAGE_MODEL = 'gemini-3.1-flash-image'
 export const GEMINI_FLASH_LITE_IMAGE_MODEL = 'gemini-3.1-flash-lite-image'
@@ -56,6 +57,12 @@ export function isMuseImageModel(modelId: string): boolean {
 
 export const AVAILABLE_MODELS: ModelOption[] = [
   // Gemini Direct API
+  {
+    id: GEMINI_NANO_BANANA_3_MODEL,
+    name: 'Nano Banana 3',
+    description: 'High-precision generation and editing. Supports 1K–4K, thinking, Web and Image Search.',
+    provider: 'gemini',
+  },
   {
     id: 'gemini-3.1-flash-image',
     name: 'Nano Banana 2',
@@ -498,7 +505,7 @@ export function getImageSizes(modelId: string, provider?: Provider) {
   if (modelId === RIVERFLOW_V2_5_PRO_MODEL) return RIVERFLOW_PRO_IMAGE_SIZES
   if (modelId === RIVERFLOW_V2_5_FAST_MODEL) return RIVERFLOW_FAST_IMAGE_SIZES
   const base = getBaseModelId(modelId)
-  if (base === GEMINI_PRO_IMAGE_MODEL || base === GEMINI_NANO_BANANA_2_1_MODEL) return PRO_IMAGE_SIZES
+  if (base === GEMINI_PRO_IMAGE_MODEL || base === GEMINI_NANO_BANANA_2_1_MODEL || base === GEMINI_NANO_BANANA_3_MODEL) return PRO_IMAGE_SIZES
   if (base === GEMINI_FLASH_LITE_IMAGE_MODEL) return LITE_IMAGE_SIZES
   return FLASH_IMAGE_SIZES
 }
@@ -513,6 +520,11 @@ export function supportsImageConfiguration(modelId: string, provider?: Provider)
 const MODELS_WITHOUT_GOOGLE_SEARCH = new Set<string>([
   GEMINI_FLASH_LITE_IMAGE_MODEL,
 ])
+
+/** Models using the explicit Interactions API search route in the direct Gemini provider. */
+export function supportsExplicitImageSearch(modelId: string): boolean {
+  return modelId === GEMINI_NANO_BANANA_2_1_MODEL || modelId === GEMINI_NANO_BANANA_3_MODEL
+}
 
 export function supportsGoogleSearch(modelId: string): boolean {
   return !MODELS_WITHOUT_GOOGLE_SEARCH.has(getBaseModelId(modelId))
@@ -635,7 +647,7 @@ const NANO_BANANA_2_1_THINKING_LEVELS = [
 ] as const
 
 export function getThinkingLevels(modelId: string) {
-  return getBaseModelId(modelId) === GEMINI_NANO_BANANA_2_1_MODEL
+  return [GEMINI_NANO_BANANA_2_1_MODEL, GEMINI_NANO_BANANA_3_MODEL].includes(getBaseModelId(modelId))
     ? NANO_BANANA_2_1_THINKING_LEVELS
     : THINKING_LEVELS
 }
@@ -661,6 +673,7 @@ export const MODEL_PRICING: Record<string, {
   // OpenRouter / Vercel token rates; image-input rate from fal.ai (same Azure upstream), verified 2026-11-23.
   [MAI_IMAGE_2_7_MODEL]: { inputText: 5, inputImage: 8, outputText: 0, outputImage: 34 },
   [MAI_IMAGE_2_7_FLASH_MODEL]: { inputText: 1.75, inputImage: 2.5, outputText: 0, outputImage: 10 },
+  [GEMINI_NANO_BANANA_3_MODEL]: { inputText: 1.50, outputText: 7.50, outputImage: 30.00 },
   [GEMINI_NANO_BANANA_2_1_MODEL]: {
     inputText: 1.50,
     outputText: 7.50,
@@ -751,6 +764,7 @@ export const MODEL_RELEASE_DATES: Record<string, string> = {
   [GPT_IMAGE_2_5_FLARE_MODEL]: '2026-09-08',
   [GPT_IMAGE_2_5_SUNBURST_MODEL]: '2026-09-08',
   [GEMINI_NANO_BANANA_2_1_MODEL]: '2026-10-06',
+  [GEMINI_NANO_BANANA_3_MODEL]: '2026-12-08',
   [QWEN_IMAGE_2_1_PRO_MODEL]: '2026-10-09',
   [QWEN_IMAGE_2_1_TURBO_MODEL]: '2026-10-09',
   [GPT_IMAGE_2_6_FLARE_MODEL]: '2026-11-04',
@@ -774,6 +788,7 @@ export function toOpenRouterImageSize(size: string): string {
 // Official image output token counts per model and size
 // Source: https://ai.google.dev/gemini-api/docs/pricing
 const IMAGE_OUTPUT_TOKENS: Record<string, Record<string, number>> = {
+  [GEMINI_NANO_BANANA_3_MODEL]: { '1K': 1120, '2K': 1680, '4K': 3780 },
   [GEMINI_NANO_BANANA_2_1_MODEL]: {
     '1K': 1120, // $0.0336/image at $30/1M
     '2K': 1680, // $0.0504/image

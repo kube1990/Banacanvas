@@ -197,6 +197,7 @@ const messages = {
     providerKeyNotSet: 'API key not set for this provider',
 
     // Models
+    modelNanoBanana3Desc: 'High-precision generation and editing. Supports 1K–4K, thinking, Web and Image Search.',
     modelNanoBanana21Desc: 'Improved visual quality, text rendering & editing. Supports 1K–4K, thinking, Google Search.',
     modelORNanoBanana21Desc: 'Nano Banana 2.1 via OpenRouter. Improved generation & editing, 1K–4K.',
     modelVercelNanoBanana21Desc: 'Nano Banana 2.1 via Vercel AI Gateway. Improved generation & editing, 1K–4K.',
@@ -504,6 +505,7 @@ const messages = {
     providerKeyNotSet: '未设置该服务商的 API 密钥',
 
     // Models
+    modelNanoBanana3Desc: '高精度图像生成与编辑。支持 1K–4K、思考、网页和图片搜索。',
     modelNanoBanana21Desc: '提升画质、文字渲染与编辑效果。支持 1K–4K、思考和 Google 搜索。',
     modelORNanoBanana21Desc: '通过 OpenRouter 使用 Nano Banana 2.1。提升生成与编辑效果，支持 1K–4K。',
     modelVercelNanoBanana21Desc: '通过 Vercel AI Gateway 使用 Nano Banana 2.1。提升生成与编辑效果，支持 1K–4K。',

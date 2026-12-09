@@ -8,6 +8,8 @@ import {
   GEMINI_FLASH_IMAGE_MODEL,
   GEMINI_FLASH_LITE_IMAGE_MODEL,
   GEMINI_NANO_BANANA_2_1_MODEL,
+  GEMINI_NANO_BANANA_3_MODEL,
+  supportsExplicitImageSearch,
   GEMINI_PRO_IMAGE_MODEL,
   GPT_IMAGE_2_5_FLARE_MODEL,
   GPT_IMAGE_2_6_FLARE_MODEL,
@@ -516,5 +518,14 @@ describe('Seedream 5.0 Pro pricing and model release dates', () => {
       expect(date, `${model.provider}:${model.id}`).toMatch(/^\d{4}-\d{2}-\d{2}$/)
     }
     expect(Object.keys(MODEL_RELEASE_DATES).filter((id) => !baseIds.has(id))).toEqual([])
+  })
+})
+
+ describe('Nano Banana 3', () => {
+  it('exposes the direct model, 1K–4K sizes, three thinking levels and explicit image search', () => {
+    expect(AVAILABLE_MODELS.some(m => m.id === GEMINI_NANO_BANANA_3_MODEL && m.provider === 'gemini')).toBe(true)
+    expect(getImageSizes(GEMINI_NANO_BANANA_3_MODEL, 'gemini').map(s => s.value)).toEqual(['1K', '2K', '4K'])
+    expect(getThinkingLevels(GEMINI_NANO_BANANA_3_MODEL).map(s => s.value)).toEqual(['MINIMAL', 'MEDIUM', 'HIGH'])
+    expect(supportsExplicitImageSearch(GEMINI_NANO_BANANA_3_MODEL)).toBe(true)
   })
 })
