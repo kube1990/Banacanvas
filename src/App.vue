@@ -11,13 +11,14 @@ import { useEndNotification } from './composables/useEndNotification'
 import { useResizableSidebar } from './composables/useResizableSidebar'
 import { getHistoryInputImages } from './historyImages'
 import { useReferenceImageResize } from './composables/useReferenceImageResize'
-import { closestAspectRatio, getAspectRatios, getMaxInputImages } from './config/models'
+import { GEMINI_NANO_BANANA_3_MODEL, closestAspectRatio, getAspectRatios, getMaxInputImages } from './config/models'
 import type { HistoryEntry, InputImage, ModelOption, ToastType } from './types'
 import AspectRatioSuggestionDialog from './components/AspectRatioSuggestionDialog.vue'
 import ReferenceImageResizeDialog from './components/ReferenceImageResizeDialog.vue'
 import GenerationPanel from './components/GenerationPanel.vue'
 import ParameterPanel from './components/ParameterPanel.vue'
 import ImageDisplay from './components/ImageDisplay.vue'
+import RegionEditor from './components/RegionEditor.vue'
 import Toast from './components/Toast.vue'
 
 const ApiKeyDialog = defineAsyncComponent(() => import('./components/ApiKeyDialog.vue'))
@@ -95,6 +96,26 @@ function applyAspectRatioSuggestion() {
 
 // Generation state
 const prompt = ref('')
+const regionSource = ref<{ base64: string; mimeType: string } | null>(null)
+const regionBefore = ref<{ base64: string; mimeType: string } | null>(null)
+const canRegionEdit = computed(() => selectedProvider.value === 'gemini' && selectedModel.value.id === GEMINI_NANO_BANANA_3_MODEL)
+function openRegionEditor() {
+  if (!loading.value && canRegionEdit.value && resultImage.value && resultMimeType.value) {
+    regionSource.value = { base64: resultImage.value, mimeType: resultMimeType.value }
+  }
+}
+async function applyRegionEdit(payload: { annotated: string; instruction: string; width: number; height: number }) {
+  const source = regionSource.value
+  if (!source || loading.value || !canRegionEdit.value) return
+  if (!apiKeyStore.hasGeminiKey) { regionSource.value = null; showApiKeyDialog.value = true; return }
+  regionBefore.value = source
+  regionSource.value = null
+  await generate({
+    prompt: 'Image 1 is the original photograph and the only edit target. Image 2 is an annotated copy: translucent magenta marks show the region to change. Do not reproduce the marks. Edit only the marked area. Keep the composition, geometry, identity, lighting, colors and all unmarked details of image 1 unchanged. Return one clean full image. User instruction: ' + payload.instruction,
+    config: { ...config.value, provider: 'gemini', model: GEMINI_NANO_BANANA_3_MODEL, aspectRatio: closestAspectRatio(payload.width, payload.height, getAspectRatios(GEMINI_NANO_BANANA_3_MODEL)), batchSize: 1 },
+    inputImages: [{ ...source, id: crypto.randomUUID() }, { base64: payload.annotated, mimeType: 'image/png', id: crypto.randomUUID() }],
+  })
+}
 
 // Input images (for image-to-image, max 14)
 const inputImages = ref<InputImage[]>([])
@@ -104,7 +125,7 @@ const { resizeAsPng, request: resizeRequest, resizingIds, busy: referenceImagesB
 )
 const maxReferenceImages = computed(() => getMaxInputImages(selectedModel.value.id))
 useGenerationShortcut(
-  () => prompt.value.trim().length > 0 && !loading.value && !referenceImagesBusy.value && !showModelCatalog.value,
+  () => prompt.value.trim().length > 0 && !loading.value && !referenceImagesBusy.value && !showModelCatalog.value && !regionSource.value,
   handleGenerate,
 )
 const desktopGenerationPanel = ref<InstanceType<typeof GenerationPanel>>()
@@ -142,7 +163,7 @@ function isEditableTarget(target: EventTarget | null) {
 }
 
 function handlePaste(event: ClipboardEvent) {
-  if (showHistory.value || showModelCatalog.value || isEditableTarget(event.target)) return
+  if (regionSource.value || showHistory.value || showModelCatalog.value || isEditableTarget(event.target)) return
 
   const files = event.clipboardData?.files
   if (!files?.length || !Array.from(files).some((file) => file.type.startsWith('image/'))) return
@@ -161,6 +182,7 @@ const hasWorkspaceContent = computed(() => Boolean(
 
 function clearWorkspace() {
   if (loading.value) return
+  regionBefore.value = null
   prompt.value = ''
   inputImages.value = []
   showAspectRatioDialog.value = false
@@ -266,12 +288,13 @@ onBeforeUnmount(() => {
 })
 
 async function handleGenerate() {
-  if (referenceImagesBusy.value) return
+  if (referenceImagesBusy.value || regionSource.value) return
   const provider = selectedModel.value.provider
   if (!apiKeyStore.hasKeyFor(provider)) {
     showApiKeyDialog.value = true
     return
   }
+  regionBefore.value = null
   await generate({
     prompt: prompt.value,
     config: { ...config.value, model: selectedModel.value.id, provider },
@@ -287,6 +310,7 @@ function restoreHistoryReferences(entry: HistoryEntry) {
 
 function handleHistorySelectBatch(entries: HistoryEntry[]) {
   if (entries.length === 0) return
+  regionBefore.value = null
   const [first] = entries
   prompt.value = first.prompt
   const fallback = applyHistoryConfig(first)
@@ -464,6 +488,7 @@ function handleHistorySelect(entry: HistoryEntry) {
                 {{ t(savingHistory ? 'historySaving' : 'historyRetrySave') }}
               </button>
             </div>
+            <button v-if="canRegionEdit && resultImage && !loading && !errorMessage && !batchResults.length" type="button" class="mb-3 w-full rounded-lg bg-violet-600 px-4 py-2 font-medium text-white hover:bg-violet-700" @click="openRegionEditor">Edit Region</button>
             <ImageDisplay
               :image-base64="resultImage"
               :image-identity="resultIdentity"
@@ -481,9 +506,14 @@ function handleHistorySelect(entry: HistoryEntry) {
               :generation-config="config"
               :can-add-reference="inputImages.length < maxReferenceImages"
               :reference-limit="maxReferenceImages"
-              @clear="clearResult"
+              @clear="regionBefore = null; clearResult()"
               @add-reference="addResultToReferences"
             />
+            <details v-if="regionBefore && !loading" class="mt-4 rounded-lg border border-gray-300 p-3 dark:border-gray-700">
+              <summary class="cursor-pointer font-medium">Original before region edit</summary>
+              <img :src="`data:${regionBefore.mimeType};base64,${regionBefore.base64}`" alt="Original before edit" class="mt-2 w-full rounded-lg" />
+              <button v-if="canRegionEdit" type="button" class="mt-2 rounded-lg bg-violet-600 px-3 py-2 text-white" @click="regionSource = regionBefore">Edit original again</button>
+            </details>
           </div>
         </div>
       </main>
@@ -556,6 +586,8 @@ function handleHistorySelect(entry: HistoryEntry) {
       ·
       <a href="https://headlessui.com/" target="_blank" rel="noopener noreferrer" class="text-violet-500 hover:text-violet-600 dark:text-violet-400 dark:hover:text-violet-300">Headless UI</a>
     </footer>
+
+    <RegionEditor v-if="regionSource" :source="regionSource" @close="regionSource = null" @apply="applyRegionEdit" />
 
     <!-- API Key Dialog -->
     <ApiKeyDialog :open="showApiKeyDialog" @close="showApiKeyDialog = false" />
