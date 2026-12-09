@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
+import type { InputImage } from '../types'
+import ReferenceUrlImport from './ReferenceUrlImport.vue'
+import { readReferenceBlob } from '../referenceUrl'
 
 const props = defineProps<{ source: { base64: string; mimeType: string } }>()
 const emit = defineEmits<{
   (e: 'close'): void
-  (e: 'apply', payload: { annotated: string; instruction: string; width: number; height: number }): void
+  (e: 'apply', payload: { annotated: string; instruction: string; width: number; height: number; references: InputImage[] }): void
 }>()
 type Point = { x: number; y: number }
 type Stroke = { tool: 'brush' | 'eraser' | 'rectangle'; points: Point[]; size: number }
@@ -13,13 +16,28 @@ const overlay = ref<HTMLCanvasElement | null>(null)
 const tool = ref<Stroke['tool']>('brush')
 const size = ref(35)
 const instruction = ref('')
+const references = ref<InputImage[]>([])
+const readingFiles = ref(false)
+function addReference(image: InputImage) {
+  if (references.value.length < 12) references.value = [...references.value, image]
+}
+async function addReferenceFiles(e: Event) {
+  const input = e.target as HTMLInputElement
+  const files = Array.from(input.files ?? [])
+  input.value = ''
+  readingFiles.value = true
+  try {
+    for (const file of files.slice(0, 12 - references.value.length)) addReference(await readReferenceBlob(file))
+  } catch (e) { error.value = e instanceof Error ? e.message : String(e) }
+  finally { readingFiles.value = false }
+}
 const ready = ref(false)
 const strokes = ref<Stroke[]>([])
 const undone = ref<Stroke[]>([])
 const active = ref<Stroke | null>(null)
 let pointerId: number | null = null
 const sourceUrl = computed(() => 'data:' + props.source.mimeType + ';base64,' + props.source.base64)
-const canApply = computed(() => ready.value && !active.value && strokes.value.some(s => s.tool !== 'eraser') && !!instruction.value.trim())
+const canApply = computed(() => ready.value && !readingFiles.value && !active.value && strokes.value.some(s => s.tool !== 'eraser') && !!instruction.value.trim())
 
 function initialize() {
   if (!image.value || !overlay.value || !image.value.naturalWidth) return
@@ -114,7 +132,7 @@ function apply() {
   ctx.drawImage(mask,0,0)
   const annotated = canvas.toDataURL('image/png').split(',')[1]
   if (!annotated) { error.value = 'Unable to prepare annotation.'; return }
-  emit('apply', { annotated, instruction: instruction.value.trim(), width: image.value.naturalWidth, height: image.value.naturalHeight })
+  emit('apply', { annotated, instruction: instruction.value.trim(), width: image.value.naturalWidth, height: image.value.naturalHeight, references: references.value.map(r => ({ ...r })) })
 }
 function onKey(e: KeyboardEvent) { if (e.key === 'Escape') { e.stopPropagation(); emit('close') } }
 onMounted(() => { document.addEventListener('keydown',onKey,true); if (image.value?.complete) initialize() })
@@ -142,6 +160,18 @@ onBeforeUnmount(() => document.removeEventListener('keydown',onKey,true))
             <img ref="image" :src="sourceUrl" alt="Image to edit" class="block max-h-[49dvh] max-w-full select-none object-contain" draggable="false" @load="initialize" @error="error = 'Unable to load image.'" />
             <canvas ref="overlay" class="absolute inset-0 h-full w-full touch-none opacity-[0.42] cursor-crosshair" aria-label="Draw selection" @pointerdown.prevent="start" @pointermove.prevent="move" @pointerup.prevent="finish" @pointercancel="cancelStroke" />
           </div>
+        </div>
+        <div class="rounded-lg border border-gray-700 p-3">
+          <div class="mb-2 text-sm font-medium">Technical references ({{ references.length }}/12)</div>
+          <p class="mb-2 text-xs text-gray-400">These images guide the edit; only the marked original is the edit target.</p>
+          <div class="flex flex-wrap gap-2">
+            <div v-for="item in references" :key="item.id" class="relative">
+              <img :src="`data:${item.mimeType};base64,${item.base64}`" alt="Technical reference" class="h-16 w-16 rounded object-contain bg-gray-800" />
+              <button type="button" class="absolute right-0 top-0 rounded bg-gray-900 px-1 text-white" aria-label="Remove reference" @click="references = references.filter(r => r.id !== item.id)">×</button>
+            </div>
+          </div>
+          <input v-if="references.length < 12" type="file" accept="image/jpeg,image/png,image/webp" multiple class="mt-2 w-full text-xs" :disabled="readingFiles" @change="addReferenceFiles" />
+          <ReferenceUrlImport v-if="references.length < 12" :disabled="readingFiles" @add="addReference" />
         </div>
         <textarea v-model="instruction" rows="3" placeholder="Describe the change to the marked area..." class="w-full rounded-lg border border-gray-600 bg-gray-800 p-3 text-sm" />
         <p v-if="error" role="alert" class="text-sm text-red-300">{{ error }}</p>
