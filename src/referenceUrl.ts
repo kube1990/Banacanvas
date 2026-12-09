@@ -32,9 +32,18 @@ export async function readReferenceBlob(blob: Blob): Promise<InputImage> {
   return { id: crypto.randomUUID(), mimeType: blob.type, base64: data }
 }
 
-async function fetchReference(url: string, signal: AbortSignal): Promise<InputImage> {
-  const response = await fetch(url,{signal,credentials:'omit',referrerPolicy:'no-referrer',redirect:'error'})
-  if (!response.ok) throw new Error('Image download failed (HTTP '+response.status+').')
+async function fetchReference(url: string, signal: AbortSignal, proxy = false): Promise<InputImage> {
+  let response: Response
+  try {
+    response = await fetch(url,{signal,credentials:proxy?'same-origin':'omit',referrerPolicy:'no-referrer',redirect:'error'})
+  } catch (e) {
+    if (signal.aborted) throw e
+    throw new Error(proxy ? 'Import server unreachable (network or Vercel preview authentication).' : 'Source blocked the browser download or redirected the request.')
+  }
+  if (!response.ok) {
+    const detail = proxy ? await response.json().catch(()=>null) : null
+    throw new Error((proxy ? 'Import server' : 'Image source')+' HTTP '+response.status+(detail?.error ? ': '+detail.error : '.'))
+  }
   const type = (response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase()
   if (!ALLOWED_TYPES.has(type)) throw new Error('The URL must point directly to a JPEG, PNG or WebP image, not a webpage.')
   if (Number(response.headers.get('content-length')) > MAX_BYTES) throw new Error('Image exceeds 4 MB.')
@@ -56,10 +65,17 @@ async function fetchReference(url: string, signal: AbortSignal): Promise<InputIm
 
 export async function importReferenceUrl(raw: string, signal: AbortSignal): Promise<InputImage> {
   const url = parseReferenceUrl(raw)
-  try { return await fetchReference(url.href, signal) }
-  catch (e) {
-    if (signal.aborted) throw e
-    if (!PROXY_HOSTS.has(url.hostname)) throw new Error('Unable to import this image. The source may block browser downloads; use a direct public image URL or download and upload the file.')
-    return fetchReference('/api/reference-image?url='+encodeURIComponent(url.href),signal)
+  // Known sources use the same-origin endpoint first; preview authentication stays on our origin.
+  if (PROXY_HOSTS.has(url.hostname)) {
+    try { return await fetchReference('/api/reference-image?url='+encodeURIComponent(url.href),signal,true) }
+    catch (proxyError) {
+      if (signal.aborted) throw proxyError
+      try { return await fetchReference(url.href,signal) }
+      catch (directError) {
+        if (signal.aborted) throw directError
+        throw new Error(String(proxyError instanceof Error ? proxyError.message : proxyError)+' Browser fallback: '+String(directError instanceof Error ? directError.message : directError)+' Download and upload manually if needed.')
+      }
+    }
   }
+  return fetchReference(url.href,signal)
 }

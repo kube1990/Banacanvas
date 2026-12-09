@@ -5,6 +5,7 @@ import type { GenerationConfig, GenerationResult, InputImage, UsageInfo } from '
 import { GEMINI_NANO_BANANA_3_MODEL, supportsExplicitImageSearch, MODEL_PRICING } from '../config/models'
 import { useI18n } from './useI18n'
 import { isAbortError } from '../abort'
+import { geminiCostBreakdown, formatGeminiCost } from '../geminiCost'
 
 export function useGemini() {
   const apiKeyStore = useApiKeyStore()
@@ -150,18 +151,17 @@ export function useGemini() {
       const imageTokens = (u.output_tokens_by_modality ?? [])
         .filter((m: any) => m.modality === 'image')
         .reduce((sum: number, m: any) => sum + (m.tokens ?? 0), 0)
-      const pricing = MODEL_PRICING[config.model]
-      // Estimate excludes search charges; reported separately in diagnostics.
-      const estimatedCost = pricing && imageTokens > 0
-        ? (promptTokens * pricing.inputText + imageTokens * pricing.outputImage +
-          (Math.max(0, outputTokens - imageTokens) + thoughtTokens) * pricing.outputText) / 1_000_000
-        : undefined
+      const toolTokens = u.total_tool_use_tokens ?? 0
+      const searchCount = u.grounding_tool_count?.find((m: any) => m.type === 'google_search')?.count
+      const cost = imageTokens > 0 ? geminiCostBreakdown(MODEL_PRICING[config.model], { input: promptTokens, toolInput: toolTokens, output: outputTokens, image: imageTokens, thoughts: thoughtTokens, searchCount }) : undefined
+      const estimatedCost = cost?.tokenTotal
       usage = { promptTokenCount: promptTokens, candidatesTokenCount: outputTokens,
-        thoughtsTokenCount: thoughtTokens, totalTokenCount: u.total_tokens ?? promptTokens + outputTokens + thoughtTokens,
+        thoughtsTokenCount: thoughtTokens, totalTokenCount: u.total_tokens ?? promptTokens + toolTokens + outputTokens + thoughtTokens,
         estimatedCost }
-      diagnostics.push('Search calls: ' + (u.grounding_tool_count?.find((m: any) => m.type === 'google_search')?.count ?? 'not reported'))
-      diagnostics.push('Cost estimate excludes search charges.')
-    }
+      diagnostics.push('Search queries reported: ' + (searchCount ?? 'not reported'))
+      if (cost) diagnostics.push(...formatGeminiCost(cost))
+      else diagnostics.push('Cost breakdown unavailable: image output token count not reported.')
+    } else diagnostics.push('Cost breakdown unavailable: API did not return usage.')
     return { imageBase64, imageMimeType, textResponse: [...outputText, ...diagnostics].join('\n'), usage }
   }
 
@@ -311,6 +311,7 @@ export function useGemini() {
 
     // Build usage info
     let usage: UsageInfo | undefined
+    const costDiagnostics: string[] = []
     if (lastUsageMetadata) {
       const promptTokens = lastUsageMetadata.promptTokenCount ?? 0
       const candidateTokens = lastUsageMetadata.candidatesTokenCount ?? 0
@@ -319,21 +320,15 @@ export function useGemini() {
 
       // Calculate cost
       const pricing = MODEL_PRICING[modelId]
-      let estimatedCost = 0
+      let estimatedCost: number | undefined
       if (pricing) {
-        // Input cost
-        estimatedCost += (promptTokens / 1_000_000) * pricing.inputText
-
         // Determine image output tokens vs text output tokens from details
         let imageOutputTokens = 0
-        let textOutputTokens = 0
         const candidateDetails = lastUsageMetadata.candidatesTokensDetails
         if (Array.isArray(candidateDetails)) {
           for (const detail of candidateDetails) {
             if (detail.modality === 'IMAGE') {
               imageOutputTokens += detail.tokenCount ?? 0
-            } else {
-              textOutputTokens += detail.tokenCount ?? 0
             }
           }
         } else {
@@ -341,10 +336,9 @@ export function useGemini() {
           imageOutputTokens = candidateTokens
         }
 
-        // Text + thinking output cost
-        estimatedCost += ((textOutputTokens + thoughtTokens) / 1_000_000) * pricing.outputText
-        // Image output cost
-        estimatedCost += (imageOutputTokens / 1_000_000) * pricing.outputImage
+        const cost = geminiCostBreakdown(pricing, { input: promptTokens, toolInput: lastUsageMetadata.toolUsePromptTokenCount ?? 0, output: candidateTokens, image: imageOutputTokens, thoughts: thoughtTokens })
+        estimatedCost = cost?.tokenTotal
+        if (cost) costDiagnostics.push(...formatGeminiCost(cost), ...(Array.isArray(candidateDetails) ? [] : ['Image token split not reported; all candidate output tokens treated as images.']))
       }
 
       usage = {
@@ -359,9 +353,9 @@ export function useGemini() {
     return {
       imageBase64,
       imageMimeType,
-      textResponse: modelId === GEMINI_NANO_BANANA_3_MODEL
+      textResponse: supportsExplicitImageSearch(modelId)
         ? [textResponse, 'Requested model: ' + modelId,
-            'Returned model version: ' + (returnedModelVersion ?? 'not reported')].filter(Boolean).join('\n')
+            'Returned model version: ' + (returnedModelVersion ?? 'not reported'), ...costDiagnostics].filter(Boolean).join('\n')
         : textResponse || undefined,
       usage,
     }

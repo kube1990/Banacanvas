@@ -540,7 +540,7 @@ const isBatchMode = () => (props.batchResults?.length ?? 0) > 0 || (props.batchP
     <!-- Text response -->
     <div
       v-if="textResponse"
-      class="rounded-lg bg-gray-50 dark:bg-gray-800/50 p-3 text-sm text-gray-700 dark:text-gray-300"
+      class="whitespace-pre-wrap break-words rounded-lg bg-gray-50 dark:bg-gray-800/50 p-3 text-sm text-gray-700 dark:text-gray-300"
     >
       {{ textResponse }}
     </div>

@@ -81,6 +81,11 @@ function setBatchSize(size: number) {
 }
 
 const estimatedTotalCost = computed(() => estimateConfigCost(props.modelId, props.provider, config.value, config.value.batchSize ?? 1))
+function applyEconomyPreset(mode: 'draft' | 'detail' | 'research') {
+  config.value = { ...config.value, batchSize: 1, imageSize: mode === 'detail' ? '2K' : '1K',
+    thinkingLevel: mode === 'draft' ? 'MINIMAL' : 'MEDIUM',
+    googleSearch: false, googleImageSearch: mode === 'research' }
+}
 const referenceSizeEstimate = computed(() => props.provider === 'openrouter' || config.value.aspectRatio === 'auto')
 </script>
 
@@ -90,6 +95,15 @@ const referenceSizeEstimate = computed(() => props.provider === 'openrouter' || 
       {{ t('parameters') }}
     </h3>
 
+    <div v-if="props.provider === 'gemini' && supportsExplicitImageSearch(props.modelId)" class="space-y-2 rounded-lg border border-gray-300 p-2 dark:border-gray-700">
+      <div class="text-xs font-semibold">Generation presets</div>
+      <div class="flex flex-wrap gap-1">
+        <button type="button" class="rounded bg-violet-600 px-2 py-2 text-xs text-white" @click="applyEconomyPreset('draft')">Economy · 1K</button>
+        <button type="button" class="rounded bg-gray-200 px-2 py-2 text-xs dark:bg-gray-700" @click="applyEconomyPreset('detail')">Detail · 2K</button>
+        <button type="button" class="rounded bg-gray-200 px-2 py-2 text-xs dark:bg-gray-700" @click="applyEconomyPreset('research')">Image search · 1K</button>
+      </div>
+      <p class="text-xs text-gray-500 dark:text-gray-400">Economy uses Minimal thinking and no search. Detail uses Medium and no search. Image search uses Medium and only image grounding. Presets change settings, not the selected model or references.</p>
+    </div>
     <!-- Image Size -->
     <div v-if="isImageSizeConfigurable(props.modelId, props.provider, config.aspectRatio)">
       <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
@@ -329,7 +343,7 @@ const referenceSizeEstimate = computed(() => props.provider === 'openrouter' || 
         <span class="text-sm font-medium text-gray-700 dark:text-gray-300 w-6 text-center">{{ config.batchSize ?? 1 }}</span>
       </div>
       <div v-if="estimatedTotalCost != null" class="relative mt-1.5 flex flex-wrap items-center gap-1 text-xs text-gray-400 dark:text-gray-500" data-cost-estimate aria-live="polite" aria-atomic="true">
-        <span>{{ t('estCostTotal') }}: ~${{ formatCost(estimatedTotalCost, props.modelId) }}</span>
+        <span>{{ props.provider === 'gemini' ? 'Image output only' : t('estCostTotal') }}: ~${{ formatCost(estimatedTotalCost, props.modelId) }}</span>
         <Popover v-if="isGptImageModel(props.modelId) || isMaiImage27Model(props.modelId) || props.modelId === MINIMAX_H3_IMAGE_MODEL" class="flex">
           <PopoverButton :aria-label="t('costEstimateInfo')" class="inline-flex h-6 w-6 items-center justify-center rounded-full text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 cursor-pointer">
             <svg class="h-4 w-4" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
@@ -352,6 +366,7 @@ const referenceSizeEstimate = computed(() => props.provider === 'openrouter' || 
           </PopoverPanel>
         </Popover>
       </div>
+      <p v-if="props.provider === 'gemini'" class="mt-1 text-xs text-gray-500 dark:text-gray-400">Input and thinking extra. Search may add fees after free quota. This is not a spending cap.</p>
       <p v-else-if="tokenPricing" class="mt-1.5 text-xs text-gray-400 dark:text-gray-500">
         {{ t('imageTokenPricing').replace('{text}', String(tokenPricing.inputText)).replace('{image}', String(tokenPricing.inputImage ?? tokenPricing.inputText)).replace('{output}', String(tokenPricing.outputImage)) }}
       </p>
