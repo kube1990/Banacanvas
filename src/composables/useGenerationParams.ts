@@ -1,7 +1,7 @@
 import { ref, watch } from 'vue'
 import {
   DEFAULT_MODEL,
-  GEMINI_NANO_BANANA_2_1_MODEL,
+  supportsExplicitImageSearch,
   AVAILABLE_MODELS,
   getModelsForProvider,
   getThinkingLevels,
@@ -86,7 +86,7 @@ function normalizeConfig(base: GenerationConfig, model: ModelOption, previousMod
     newConfig.googleSearch = false
   }
 
-  if (model.provider !== 'gemini' || model.id !== GEMINI_NANO_BANANA_2_1_MODEL) {
+  if (model.provider !== 'gemini' || !supportsExplicitImageSearch(model.id)) {
     delete newConfig.googleImageSearch
   }
 

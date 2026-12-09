@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { Popover, PopoverButton, PopoverPanel } from '@headlessui/vue'
-import { GEMINI_NANO_BANANA_2_1_MODEL, MINIMAX_H3_IMAGE_MODEL, getAspectRatios, getImageSizes, getResolution, getUnsupportedImageSizes, getThinkingLevels, supportsGoogleSearch, supportsImageConfiguration, supportsImageQuality, supportsSeedParameter, isMaiImageModel, isMaiImage27Model, isGptImageModel, getImageQualities, resolveImageQuality, supportsMaiTransparentBackground, MODEL_PRICING } from '../config/models'
+import { supportsExplicitImageSearch, MINIMAX_H3_IMAGE_MODEL, getAspectRatios, getImageSizes, getResolution, getUnsupportedImageSizes, getThinkingLevels, supportsGoogleSearch, supportsImageConfiguration, supportsImageQuality, supportsSeedParameter, isMaiImageModel, isMaiImage27Model, isGptImageModel, getImageQualities, resolveImageQuality, supportsMaiTransparentBackground, MODEL_PRICING } from '../config/models'
 import { estimateConfigCost, formatCost, isImageSizeConfigurable } from '../generationSpec'
 import type { GenerationConfig, DownloadFormat, ImageQuality, Provider } from '../types'
 import type { MessageKey } from '../i18n/messages'
@@ -245,8 +245,8 @@ const referenceSizeEstimate = computed(() => props.provider === 'openrouter' || 
       </button>
     </div>
 
-    <!-- Explicit Image Search for Nano Banana 2.1 -->
-    <div v-if="props.provider === 'gemini' && props.modelId === GEMINI_NANO_BANANA_2_1_MODEL" class="flex items-center justify-between">
+    <!-- Explicit Image Search for supported direct Gemini models -->
+    <div v-if="props.provider === 'gemini' && supportsExplicitImageSearch(props.modelId)" class="flex items-center justify-between">
       <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
         {{ t('googleImageSearch') }}
       </label>

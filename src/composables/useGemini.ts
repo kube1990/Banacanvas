@@ -2,7 +2,7 @@ import { ref } from 'vue'
 import type { GoogleGenAI } from '@google/genai'
 import { useApiKeyStore } from '../stores/apiKey'
 import type { GenerationConfig, GenerationResult, InputImage, UsageInfo } from '../types'
-import { GEMINI_NANO_BANANA_2_1_MODEL, MODEL_PRICING } from '../config/models'
+import { GEMINI_NANO_BANANA_3_MODEL, supportsExplicitImageSearch, MODEL_PRICING } from '../config/models'
 import { useI18n } from './useI18n'
 import { isAbortError } from '../abort'
 
@@ -66,7 +66,7 @@ export function useGemini() {
   // Use the same explicit Interactions API search route verified in Colab.
   // No fallback retry: each request may incur charges.
   function usesInteractions(config: GenerationConfig) {
-    return config.model === GEMINI_NANO_BANANA_2_1_MODEL &&
+    return supportsExplicitImageSearch(config.model) &&
       (config.googleSearch || config.googleImageSearch)
   }
 
@@ -123,6 +123,11 @@ export function useGemini() {
       }
     }
     const diagnostics: string[] = ['Search diagnostics (API):']
+    if (config.model === GEMINI_NANO_BANANA_3_MODEL) {
+      diagnostics.unshift('Requested model: ' + config.model,
+        'Returned model: ' + (result.model ?? 'not reported'),
+        'Returned model version: ' + (result.model_version ?? result.modelVersion ?? 'not reported'))
+    }
     for (const searchType of searchTypes) {
       const calls = steps.filter((s: any) => s.type === 'google_search_call' && s.search_type === searchType)
       const completed = calls.filter((call: any) => steps.some((s: any) =>
@@ -277,8 +282,10 @@ export function useGemini() {
     let textResponse = ''
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     let lastUsageMetadata: any = null
+    let returnedModelVersion: string | undefined
 
     for await (const chunk of response) {
+      if (typeof chunk.modelVersion === 'string') returnedModelVersion = chunk.modelVersion
       // Capture usage metadata from each chunk (last one has the totals)
       if (chunk.usageMetadata) {
         lastUsageMetadata = chunk.usageMetadata
@@ -352,7 +359,10 @@ export function useGemini() {
     return {
       imageBase64,
       imageMimeType,
-      textResponse: textResponse || undefined,
+      textResponse: modelId === GEMINI_NANO_BANANA_3_MODEL
+        ? [textResponse, 'Requested model: ' + modelId,
+            'Returned model version: ' + (returnedModelVersion ?? 'not reported')].filter(Boolean).join('\n')
+        : textResponse || undefined,
       usage,
     }
   }
