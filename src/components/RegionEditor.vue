@@ -1,0 +1,152 @@
+<script setup lang="ts">
+import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
+
+const props = defineProps<{ source: { base64: string; mimeType: string } }>()
+const emit = defineEmits<{
+  (e: 'close'): void
+  (e: 'apply', payload: { annotated: string; instruction: string; width: number; height: number }): void
+}>()
+type Point = { x: number; y: number }
+type Stroke = { tool: 'brush' | 'eraser' | 'rectangle'; points: Point[]; size: number }
+const image = ref<HTMLImageElement | null>(null)
+const overlay = ref<HTMLCanvasElement | null>(null)
+const tool = ref<Stroke['tool']>('brush')
+const size = ref(35)
+const instruction = ref('')
+const ready = ref(false)
+const strokes = ref<Stroke[]>([])
+const undone = ref<Stroke[]>([])
+const active = ref<Stroke | null>(null)
+let pointerId: number | null = null
+const sourceUrl = computed(() => 'data:' + props.source.mimeType + ';base64,' + props.source.base64)
+const canApply = computed(() => ready.value && !active.value && strokes.value.some(s => s.tool !== 'eraser') && !!instruction.value.trim())
+
+function initialize() {
+  if (!image.value || !overlay.value || !image.value.naturalWidth) return
+  const scale = Math.min(1, 2048 / Math.max(image.value.naturalWidth, image.value.naturalHeight))
+  overlay.value.width = Math.max(1, Math.round(image.value.naturalWidth * scale))
+  overlay.value.height = Math.max(1, Math.round(image.value.naturalHeight * scale))
+  ready.value = true
+  redraw()
+}
+function renderStroke(ctx: CanvasRenderingContext2D, s: Stroke) {
+  const a = s.points[0]
+  if (!a) return
+  ctx.save()
+  ctx.globalCompositeOperation = s.tool === 'eraser' ? 'destination-out' : 'source-over'
+  ctx.strokeStyle = ctx.fillStyle = '#f000b8'
+  ctx.lineWidth = s.size
+  ctx.lineCap = ctx.lineJoin = 'round'
+  if (s.tool === 'rectangle') {
+    const b = s.points.at(-1) ?? a
+    ctx.fillRect(Math.min(a.x,b.x), Math.min(a.y,b.y), Math.abs(b.x-a.x), Math.abs(b.y-a.y))
+  } else {
+    ctx.beginPath()
+    ctx.moveTo(a.x,a.y)
+    for (const p of s.points.slice(1)) ctx.lineTo(p.x,p.y)
+    ctx.stroke()
+    if (s.points.length === 1) {
+      ctx.beginPath(); ctx.arc(a.x,a.y,s.size/2,0,2*Math.PI); ctx.fill()
+    }
+  }
+  ctx.restore()
+}
+function redraw() {
+  const c = overlay.value
+  const ctx = c?.getContext('2d')
+  if (!c || !ctx) return
+  ctx.clearRect(0,0,c.width,c.height)
+  for (const s of strokes.value) renderStroke(ctx,s)
+  if (active.value) renderStroke(ctx,active.value)
+}
+function point(e: PointerEvent): Point {
+  const c = overlay.value!
+  const r = c.getBoundingClientRect()
+  return { x: Math.max(0, Math.min(c.width,(e.clientX-r.left)*c.width/r.width)), y: Math.max(0, Math.min(c.height,(e.clientY-r.top)*c.height/r.height)) }
+}
+function start(e: PointerEvent) {
+  if (!ready.value || active.value || (e.pointerType === 'mouse' && e.button !== 0)) return
+  const c = overlay.value!
+  pointerId = e.pointerId
+  c.setPointerCapture(e.pointerId)
+  active.value = { tool: tool.value, size: size.value*c.width/c.getBoundingClientRect().width, points: [point(e)] }
+  redraw()
+}
+function move(e: PointerEvent) {
+  if (!active.value || e.pointerId !== pointerId) return
+  const p = point(e)
+  if (active.value.tool === 'rectangle') active.value.points.splice(1,1,p)
+  else active.value.points.push(p)
+  redraw()
+}
+function finish(e: PointerEvent) {
+  if (!active.value || e.pointerId !== pointerId) return
+  move(e)
+  strokes.value.push(active.value)
+  active.value = null
+  pointerId = null
+  undone.value = []
+  redraw()
+}
+function cancelStroke(e: PointerEvent) {
+  if (e.pointerId !== pointerId) return
+  active.value = null; pointerId = null; redraw()
+}
+function undo() { const s = strokes.value.pop(); if (s) undone.value.push(s); redraw() }
+function redo() { const s = undone.value.pop(); if (s) strokes.value.push(s); redraw() }
+function clear() { strokes.value = []; undone.value = []; redraw() }
+const error = ref('')
+function apply() {
+  if (!canApply.value || !image.value || !overlay.value) return
+  const mask = overlay.value
+  const maskCtx = mask.getContext('2d')
+  if (!maskCtx) return
+  const pixels = maskCtx.getImageData(0,0,mask.width,mask.height).data
+  let selected = false
+  for (let i = 3; i < pixels.length; i += 4) { if (pixels[i] > 0) { selected = true; break } }
+  if (!selected) { error.value = 'Mark a region first.'; return }
+  const canvas = document.createElement('canvas')
+  canvas.width = mask.width; canvas.height = mask.height
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return
+  ctx.drawImage(image.value,0,0,canvas.width,canvas.height)
+  ctx.globalAlpha = 0.42
+  ctx.drawImage(mask,0,0)
+  const annotated = canvas.toDataURL('image/png').split(',')[1]
+  if (!annotated) { error.value = 'Unable to prepare annotation.'; return }
+  emit('apply', { annotated, instruction: instruction.value.trim(), width: image.value.naturalWidth, height: image.value.naturalHeight })
+}
+function onKey(e: KeyboardEvent) { if (e.key === 'Escape') { e.stopPropagation(); emit('close') } }
+onMounted(() => { document.addEventListener('keydown',onKey,true); if (image.value?.complete) initialize() })
+onBeforeUnmount(() => document.removeEventListener('keydown',onKey,true))
+</script>
+
+<template>
+  <Teleport to="body">
+    <div class="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 p-2 sm:p-4" role="dialog" aria-modal="true" aria-label="Edit Region">
+      <section class="flex max-h-[95dvh] w-full max-w-3xl flex-col gap-3 overflow-y-auto rounded-xl bg-gray-900 p-3 text-white sm:p-5">
+        <header class="flex items-center justify-between">
+          <h2 class="text-lg font-semibold">Edit Region — Nano Banana 3</h2>
+          <button type="button" class="rounded bg-gray-700 px-3 py-2" @click="emit('close')">Close</button>
+        </header>
+        <p class="text-sm text-gray-300">Mark the area to edit. Soft selection guides the model; changes outside the marks are possible.</p>
+        <div class="flex flex-wrap items-center gap-2 text-sm">
+          <button v-for="name in (['brush','rectangle','eraser'] as const)" :key="name" type="button" :disabled="!!active" class="rounded px-3 py-2 capitalize" :class="tool === name ? 'bg-violet-600' : 'bg-gray-700'" @click="tool = name">{{ name }}</button>
+          <label class="flex items-center gap-2">Size <input v-model.number="size" type="range" min="5" max="90" class="w-24" /></label>
+          <button type="button" :disabled="!strokes.length || !!active" class="rounded bg-gray-700 px-3 py-2 disabled:opacity-40" @click="undo">Undo</button>
+          <button type="button" :disabled="!undone.length || !!active" class="rounded bg-gray-700 px-3 py-2 disabled:opacity-40" @click="redo">Redo</button>
+          <button type="button" :disabled="!!active" class="rounded bg-gray-700 px-3 py-2 disabled:opacity-40" @click="clear">Clear</button>
+        </div>
+        <div class="flex shrink-0 justify-center">
+          <div class="relative inline-block max-w-full">
+            <img ref="image" :src="sourceUrl" alt="Image to edit" class="block max-h-[49dvh] max-w-full select-none object-contain" draggable="false" @load="initialize" @error="error = 'Unable to load image.'" />
+            <canvas ref="overlay" class="absolute inset-0 h-full w-full touch-none opacity-[0.42] cursor-crosshair" aria-label="Draw selection" @pointerdown.prevent="start" @pointermove.prevent="move" @pointerup.prevent="finish" @pointercancel="cancelStroke" />
+          </div>
+        </div>
+        <textarea v-model="instruction" rows="3" placeholder="Describe the change to the marked area..." class="w-full rounded-lg border border-gray-600 bg-gray-800 p-3 text-sm" />
+        <p v-if="error" role="alert" class="text-sm text-red-300">{{ error }}</p>
+        <button type="button" :disabled="!canApply" class="rounded-lg bg-violet-600 px-4 py-3 font-semibold disabled:opacity-40" @click="apply">Apply Region Edit (1 paid generation)</button>
+      </section>
+    </div>
+  </Teleport>
+</template>
