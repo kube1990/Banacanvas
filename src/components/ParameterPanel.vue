@@ -86,6 +86,14 @@ function applyEconomyPreset(mode: 'draft' | 'detail' | 'research') {
     thinkingLevel: mode === 'draft' ? 'MINIMAL' : 'MEDIUM',
     googleSearch: false, googleImageSearch: mode === 'research' }
 }
+const activePreset = computed(() => {
+  const c = config.value
+  if ((c.batchSize ?? 1) !== 1 || c.googleSearch) return 'custom'
+  if (c.imageSize === '1K' && c.thinkingLevel === 'MINIMAL' && !c.googleImageSearch) return 'draft'
+  if (c.imageSize === '2K' && c.thinkingLevel === 'MEDIUM' && !c.googleImageSearch) return 'detail'
+  if (c.imageSize === '1K' && c.thinkingLevel === 'MEDIUM' && c.googleImageSearch) return 'research'
+  return 'custom'
+})
 const referenceSizeEstimate = computed(() => props.provider === 'openrouter' || config.value.aspectRatio === 'auto')
 </script>
 
@@ -98,10 +106,11 @@ const referenceSizeEstimate = computed(() => props.provider === 'openrouter' || 
     <div v-if="props.provider === 'gemini' && supportsExplicitImageSearch(props.modelId)" class="space-y-2 rounded-lg border border-gray-300 p-2 dark:border-gray-700">
       <div class="text-xs font-semibold">Generation presets</div>
       <div class="flex flex-wrap gap-1">
-        <button type="button" class="rounded bg-violet-600 px-2 py-2 text-xs text-white" @click="applyEconomyPreset('draft')">Economy · 1K</button>
-        <button type="button" class="rounded bg-gray-200 px-2 py-2 text-xs dark:bg-gray-700" @click="applyEconomyPreset('detail')">Detail · 2K</button>
-        <button type="button" class="rounded bg-gray-200 px-2 py-2 text-xs dark:bg-gray-700" @click="applyEconomyPreset('research')">Image search · 1K</button>
+        <button type="button" class="rounded px-2 py-2 text-xs" :class="activePreset === 'draft' ? 'bg-violet-600 text-white' : 'bg-gray-200 dark:bg-gray-700'" :aria-pressed="activePreset === 'draft'" @click="applyEconomyPreset('draft')">Economy · 1K</button>
+        <button type="button" class="rounded px-2 py-2 text-xs" :class="activePreset === 'detail' ? 'bg-violet-600 text-white' : 'bg-gray-200 dark:bg-gray-700'" :aria-pressed="activePreset === 'detail'" @click="applyEconomyPreset('detail')">Detail · 2K</button>
+        <button type="button" class="rounded px-2 py-2 text-xs" :class="activePreset === 'research' ? 'bg-violet-600 text-white' : 'bg-gray-200 dark:bg-gray-700'" :aria-pressed="activePreset === 'research'" @click="applyEconomyPreset('research')">Image search · 1K</button>
       </div>
+      <p role="status" class="text-xs font-semibold text-gray-700 dark:text-gray-200">Active: {{ activePreset === 'draft' ? 'Economy' : activePreset === 'detail' ? 'Detail' : activePreset === 'research' ? 'Image search' : 'Custom' }} · {{ config.imageSize ?? '1K' }} · {{ config.thinkingLevel ?? 'Default' }} · Web {{ config.googleSearch ? 'ON' : 'OFF' }} · Image {{ config.googleImageSearch ? 'ON' : 'OFF' }}</p>
       <p class="text-xs text-gray-500 dark:text-gray-400">Economy uses Minimal thinking and no search. Detail uses Medium and no search. Image search uses Medium and only image grounding. Presets change settings, not the selected model or references.</p>
     </div>
     <!-- Image Size -->

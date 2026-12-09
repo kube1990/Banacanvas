@@ -7,6 +7,15 @@ import { useI18n } from './useI18n'
 import { isAbortError } from '../abort'
 import { geminiCostBreakdown, formatGeminiCost } from '../geminiCost'
 
+function requestSettings(config: GenerationConfig, route: string): string[] {
+  return ['Request route: ' + route,
+    'Requested thinking: ' + (config.thinkingLevel ?? 'API default'),
+    'Requested size: ' + (config.imageSize ?? 'API default'),
+    'Requested aspect ratio: ' + (config.aspectRatio ?? 'API default'),
+    'Requested web search: ' + (config.googleSearch ? 'ON' : 'OFF'),
+    'Requested image search: ' + (config.googleImageSearch ? 'ON' : 'OFF')]
+}
+
 export function useGemini() {
   const apiKeyStore = useApiKeyStore()
   const loading = ref(false)
@@ -127,7 +136,8 @@ export function useGemini() {
     if (config.model === GEMINI_NANO_BANANA_3_MODEL) {
       diagnostics.unshift('Requested model: ' + config.model,
         'Returned model: ' + (result.model ?? 'not reported'),
-        'Returned model version: ' + (result.model_version ?? result.modelVersion ?? 'not reported'))
+        'Returned model version: ' + (result.model_version ?? result.modelVersion ?? 'not reported'),
+        ...requestSettings(config, 'Interactions API'))
     }
     for (const searchType of searchTypes) {
       const calls = steps.filter((s: any) => s.type === 'google_search_call' && s.search_type === searchType)
@@ -199,7 +209,7 @@ export function useGemini() {
         contents,
       })
 
-      return await collectStreamResult(response, config.model)
+      return await collectStreamResult(response, config)
     } catch (e: unknown) {
       if (isAbortError(e, signal)) {
         throw new Error(t('generationCancelled'))
@@ -259,7 +269,7 @@ export function useGemini() {
         contents,
       })
 
-      return await collectStreamResult(response, config.model)
+      return await collectStreamResult(response, config)
     } catch (e: unknown) {
       if (isAbortError(e, signal)) {
         throw new Error(t('generationCancelled'))
@@ -276,7 +286,8 @@ export function useGemini() {
   }
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  async function collectStreamResult(response: any, modelId: string): Promise<GenerationResult> {
+  async function collectStreamResult(response: any, config: GenerationConfig): Promise<GenerationResult> {
+    const modelId = config.model
     let imageBase64 = ''
     let imageMimeType = ''
     let textResponse = ''
@@ -355,7 +366,7 @@ export function useGemini() {
       imageMimeType,
       textResponse: supportsExplicitImageSearch(modelId)
         ? [textResponse, 'Requested model: ' + modelId,
-            'Returned model version: ' + (returnedModelVersion ?? 'not reported'), ...costDiagnostics].filter(Boolean).join('\n')
+            'Returned model version: ' + (returnedModelVersion ?? 'not reported'), ...requestSettings(config, 'generateContentStream'), ...costDiagnostics].filter(Boolean).join('\n')
         : textResponse || undefined,
       usage,
     }
