@@ -19,7 +19,7 @@ function fileId(uri) {
     return u.pathname.match(/^\/v1beta\/files\/([A-Za-z0-9_-]+)(?::download)?$/)?.[1] || null;
   } catch { return null; }
 }
-function respondInteraction(res,j) {
+async function respondInteraction(res,j) {
   const p=videoPart(j);
   const fid=fileId(p?.uri);
   if(fid) return res.json({fileId:fid,id:j.id,status:j.status,usage:j.usage});
@@ -28,7 +28,8 @@ function respondInteraction(res,j) {
     res.setHeader('Content-Type','video/mp4');
     res.setHeader('X-Interaction-Id',String(j.id||''));
     res.setHeader('Content-Disposition','attachment; filename="banacanvas.mp4"');
-    return res.end(data);
+    await pipeline(Readable.from((function*(){for(let i=0;i<data.length;i+=65536)yield data.subarray(i,i+65536)})()),res);
+    return;
   }
   return res.json({id:j.id,status:j.status,errors:j.errors?.map(e=>({code:e.code,message:String(e.message||'').slice(0,400)})),usage:j.usage});
 }
@@ -38,7 +39,8 @@ export default async function handler(req,res) {
   if(req.method!=='POST') return res.status(405).json({error:'POST only'});
   const key=req.headers['x-gemini-key'];
   if(typeof key!=='string'||key.length<10||key.length>250) return res.status(400).json({error:'Введите свой Gemini API key.'});
-  const b=typeof req.body==='string'?JSON.parse(req.body):req.body||{};
+  let b;
+  try { b=typeof req.body==='string'?JSON.parse(req.body):req.body||{}; } catch { return res.status(400).json({error:'Invalid JSON'}); }
   const headers={'x-goog-api-key':key,'Content-Type':'application/json'};
   const sendError=async r=>{
     let msg='Google API HTTP '+r.status;
