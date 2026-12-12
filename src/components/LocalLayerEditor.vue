@@ -4,6 +4,8 @@ import type { InputImage } from '../types'
 import { cleanAlpha, alphaBounds } from '../localImageLayers'
 import LocalFullscreenPreview from './LocalFullscreenPreview.vue'
 import AssetLibraryPanel from './AssetLibraryPanel.vue'
+import LocalMaskEditor from './LocalMaskEditor.vue'
+import { maskCanvas, exportEditMask, type MaskStroke } from '../localMasks'
 import { readLastProject, saveLastProject, exportProject, importProject, downloadWorkspaceFile, type WorkspaceProject } from '../workspaceProject'
 
 const props = defineProps<{ source?: { base64: string; mimeType: string } | null; references: InputImage[]; canAddReference: boolean; openLibrary?: boolean }>()
@@ -30,6 +32,25 @@ function getLibraryLayer(): Promise<Blob> {
   return canvasBlob(layer.value)
 }
 const fullscreenOpen = ref(false)
+const maskEditor = ref<'overlay'|'base'|null>(null)
+const overlayMask = shallowRef<MaskStroke[]>([]), baseMask = shallowRef<MaskStroke[]>([])
+function changeMask(strokes:MaskStroke[]) {
+  if(maskEditor.value==='overlay')overlayMask.value=strokes
+  else if(maskEditor.value==='base')baseMask.value=strokes
+  scheduleSave()
+}
+function closeMaskEditor() {
+  if(maskEditor.value==='overlay')rebuildLayer()
+  maskEditor.value=null
+  void persist()
+}
+async function downloadMask() {
+  if(!base.value || !baseMask.value.length || busy.value)return
+  busy.value=true
+  let c:HTMLCanvasElement|undefined
+  try {c=exportEditMask(base.value.naturalWidth,base.value.naturalHeight,baseMask.value);downloadWorkspaceFile(await canvasBlob(c),'banacanvas-edit-mask-'+Date.now()+'.png')}
+  catch(e){fail(e)}finally{if(c)c.width=c.height=0;busy.value=false}
+}
 const fullscreenButton = ref<HTMLButtonElement | null>(null)
 async function closeFullscreen() {
   fullscreenOpen.value = false
@@ -58,7 +79,7 @@ let saveQueue:Promise<void> = Promise.resolve()
 let revision=0, savedRevision=-1
 function snapshot():WorkspaceProject|null {
   if (!baseBlob && !overlayBlob) return null
-  return {version:1,savedAt:Date.now(),base:baseBlob,overlay:overlayBlob,settings:{x:x.value,y:y.value,width:width.value,heightStretch:heightStretch.value,rotation:rotation.value,opacity:opacity.value,cutoff:cutoff.value,crop:crop.value}}
+  return {version:1,savedAt:Date.now(),base:baseBlob,overlay:overlayBlob,overlayMask:overlayMask.value,baseMask:baseMask.value,settings:{x:x.value,y:y.value,width:width.value,heightStretch:heightStretch.value,rotation:rotation.value,opacity:opacity.value,cutoff:cutoff.value,crop:crop.value}}
 }
 function persist():Promise<void> {
   clearTimeout(saveTimer)
@@ -96,6 +117,7 @@ async function restoreProject(p:WorkspaceProject) {
     base.value=b;originalLayer.value=l;baseBlob=p.base;overlayBlob=p.overlay
     if(layer.value)layer.value.width=layer.value.height=0
     layer.value=null
+    overlayMask.value=p.overlayMask??[];baseMask.value=p.baseMask??[]
     const t=p.settings
     x.value=t.x;y.value=t.y;width.value=t.width;heightStretch.value=t.heightStretch;rotation.value=t.rotation;opacity.value=t.opacity;cutoff.value=t.cutoff;crop.value=t.crop
     if(l)rebuildLayer()
@@ -119,7 +141,7 @@ async function startNewProject() {
   ++baseTicket;++layerTicket
   base.value=null;originalLayer.value=null;baseBlob=null;overlayBlob=null
   if(layer.value)layer.value.width=layer.value.height=0
-  layer.value=null;removed.value=0
+  layer.value=null;removed.value=0;overlayMask.value=[];baseMask.value=[]
   reset();cutoff.value=8;crop.value=false;zoom.value=100;baseChoice.value='';layerChoice.value=''
   await nextTick()
   render()
@@ -170,8 +192,8 @@ async function load(kind: 'base' | 'layer', url: string) {
     const [img,blob] = await Promise.all([decode(url),fetch(url).then(r=>r.blob())])
     if (disposed || ticket !== (kind === 'base' ? baseTicket : layerTicket)) return
     if(blob.size>40*1024*1024)throw new Error('Image exceeds 40 MB workspace limit')
-    if (kind === 'base') {base.value = img;baseBlob=blob}
-    else { originalLayer.value = img;overlayBlob=blob; rebuildLayer() }
+    if (kind === 'base') {base.value = img;baseBlob=blob;baseMask.value=[]}
+    else { originalLayer.value = img;overlayBlob=blob;overlayMask.value=[]; rebuildLayer() }
     scheduleSave()
     await nextTick()
     render()
@@ -202,6 +224,12 @@ function rebuildLayer() {
     removed.value = cleanAlpha(pixels.data, cutoff.value)
     ctx.putImageData(pixels, 0, 0)
     const bounds = crop.value ? alphaBounds(pixels.data, c.width, c.height) : null
+    // Keep crop bounds fixed to the cleaned source, so brush edits cannot shift placement.
+    if(overlayMask.value.length){
+      const mask=maskCanvas(c.width,c.height,overlayMask.value)
+      ctx.globalCompositeOperation='destination-out';ctx.drawImage(mask,0,0);ctx.globalCompositeOperation='source-over'
+      mask.width=mask.height=0
+    }
     let output = c
     if (bounds) {
       output = document.createElement('canvas')
@@ -243,7 +271,7 @@ function render() {
 }
 function clamp(value: number, min: number, max: number) { return Math.min(max, Math.max(min, value)) }
 function beginGesture(event: PointerEvent, mode: GestureMode) {
-  if (busy.value || !base.value || !layer.value || !stage.value || activeGesture.value || event.button !== 0) return
+  if (busy.value || maskEditor.value || !base.value || !layer.value || !stage.value || activeGesture.value || event.button !== 0) return
   const rect = stage.value.getBoundingClientRect()
   if (!rect.width || !rect.height) return
   const cx = rect.left + rect.width * x.value / 100
@@ -356,7 +384,7 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport to="body">
-    <div class="fixed inset-0 z-[70] overflow-y-auto overflow-x-hidden bg-gray-950/90 p-2 sm:p-6" role="dialog" aria-modal="true" aria-label="Local Layer Editor" @keydown.esc="fullscreenOpen ? closeFullscreen() : closeEditor()">
+    <div class="fixed inset-0 z-[70] overflow-y-auto overflow-x-hidden bg-gray-950/90 p-2 sm:p-6" role="dialog" aria-modal="true" aria-label="Local Layer Editor" @keydown.esc="maskEditor ? closeMaskEditor() : fullscreenOpen ? closeFullscreen() : closeEditor()">
       <div class="mx-auto w-full min-w-0 max-w-5xl rounded-xl bg-white p-3 text-gray-900 dark:bg-gray-900 dark:text-gray-100 sm:p-5">
         <header class="mb-3 flex items-center justify-between gap-2">
           <div><h2 class="font-semibold">Local Layer Editor · experimental</h2><p class="text-xs text-gray-500">Browser only · no API requests · originals unchanged</p></div>
@@ -416,6 +444,12 @@ onBeforeUnmount(() => {
               <label class="flex items-center gap-1"><input v-model="showHandles" type="checkbox" /> Object move</label>
               <button ref="fullscreenButton" type="button" :disabled="(!base && !layer) || busy" class="rounded bg-violet-600 px-3 py-2 text-white disabled:opacity-40" @click="fullscreenOpen = true">⛶ Preview Fullscreen</button>
             </div>
+            <div class="flex flex-wrap gap-2">
+              <button type="button" :disabled="!originalLayer || busy" class="rounded border border-violet-500 px-3 py-2 text-sm disabled:opacity-40" @click="maskEditor='overlay'">Retouch overlay{{ overlayMask.length ? ' · '+overlayMask.length : '' }}</button>
+              <button type="button" :disabled="!base || busy" class="rounded border border-violet-500 px-3 py-2 text-sm disabled:opacity-40" @click="maskEditor='base'">Mark old equipment{{ baseMask.length ? ' · '+baseMask.length : '' }}</button>
+              <button v-if="baseMask.length" type="button" :disabled="!base || busy" class="rounded bg-violet-600 px-3 py-2 text-sm text-white disabled:opacity-40" @click="downloadMask">Download AI mask PNG</button>
+            </div>
+            <p v-if="baseMask.length" class="text-xs text-gray-500">AI mask: white = edit, black = protect. Mask matches base/composite resolution. No AI request is made here.</p>
             <p v-if="base && layer" class="text-xs text-gray-500">Drag inside to move. Corners scale proportionally; square side handles stretch width or height. Top circle rotates. Advanced controls are below.</p>
             <div class="relative w-full overflow-auto rounded border" style="max-height:70vh;overscroll-behavior:contain">
               <div class="mx-auto" :style="{width: zoom+'%', maxWidth: zoom===100 ? 'min(100%, '+(65*previewAspect)+'vh)' : 'none'}">
@@ -451,6 +485,8 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </div>
+    <LocalMaskEditor v-if="maskEditor==='overlay' && originalLayer" :image="originalLayer" kind="overlay" :strokes="overlayMask" @change="changeMask" @close="closeMaskEditor" />
+    <LocalMaskEditor v-else-if="maskEditor==='base' && base" :image="base" kind="base" :strokes="baseMask" @change="changeMask" @close="closeMaskEditor" />
     <LocalFullscreenPreview v-if="fullscreenOpen" :aspect="previewAspect" :can-compare="Boolean(base && layer)" :draw="drawFullscreen" @close="closeFullscreen" />
   </Teleport>
 </template>
