@@ -4,6 +4,7 @@ import type { InputImage } from '../types'
 import { cleanAlpha, alphaBounds } from '../localImageLayers'
 import LocalFullscreenPreview from './LocalFullscreenPreview.vue'
 import AssetLibraryPanel from './AssetLibraryPanel.vue'
+import { readLastProject, saveLastProject, exportProject, importProject, downloadWorkspaceFile, type WorkspaceProject } from '../workspaceProject'
 
 const props = defineProps<{ source?: { base64: string; mimeType: string } | null; references: InputImage[]; canAddReference: boolean; openLibrary?: boolean }>()
 const emit = defineEmits<{ (e: 'close'): void; (e: 'addReference', base64: string, mimeType: string): void }>()
@@ -48,6 +49,106 @@ const removed = ref(0)
 const busy = ref(false)
 let disposed = false
 let baseTicket = 0, layerTicket = 0
+let baseBlob:Blob|null = null, overlayBlob:Blob|null = null
+const pendingProject = shallowRef<WorkspaceProject|null>(null)
+const workspaceReady = ref(false), workspaceBusy = ref(true), workspaceStatus = ref('Checking local workspace…')
+const workspaceError = ref('')
+let saveTimer: ReturnType<typeof setTimeout> | undefined
+let saveQueue:Promise<void> = Promise.resolve()
+let revision=0, savedRevision=-1
+function snapshot():WorkspaceProject|null {
+  if (!baseBlob && !overlayBlob) return null
+  return {version:1,savedAt:Date.now(),base:baseBlob,overlay:overlayBlob,settings:{x:x.value,y:y.value,width:width.value,heightStretch:heightStretch.value,rotation:rotation.value,opacity:opacity.value,cutoff:cutoff.value,crop:crop.value}}
+}
+function persist():Promise<void> {
+  clearTimeout(saveTimer)
+  if(!workspaceReady.value) return saveQueue
+  const p=snapshot(), rev=revision
+  if(!p || rev===savedRevision) return saveQueue
+  workspaceStatus.value='Saving…'
+  saveQueue=saveQueue.catch(()=>{}).then(async()=>{
+    if(rev===savedRevision) return
+    try {await saveLastProject(p);savedRevision=rev;workspaceError.value='';if(revision===rev) workspaceStatus.value='Autosaved locally'}
+    catch(e){workspaceError.value='Autosave failed: '+(e instanceof Error?e.message:String(e));workspaceStatus.value='Not saved'}
+  })
+  return saveQueue
+}
+function scheduleSave() {
+  if(!workspaceReady.value || disposed) return
+  revision++
+  clearTimeout(saveTimer)
+  workspaceStatus.value='Unsaved changes'
+  saveTimer=setTimeout(()=>{void persist()},500)
+}
+async function decodeBlob(blob:Blob|null):Promise<HTMLImageElement|null> {
+  if(!blob) return null
+  const url=URL.createObjectURL(blob)
+  try{return await decode(url)}finally{URL.revokeObjectURL(url)}
+}
+async function restoreProject(p:WorkspaceProject) {
+  workspaceBusy.value=true;workspaceError.value=''
+  try {
+    const [b,l]=await Promise.all([decodeBlob(p.base),decodeBlob(p.overlay)])
+    if(disposed)return
+    clearTimeout(saveTimer)
+    ++baseTicket;++layerTicket
+    workspaceReady.value=false
+    base.value=b;originalLayer.value=l;baseBlob=p.base;overlayBlob=p.overlay
+    if(layer.value)layer.value.width=layer.value.height=0
+    layer.value=null
+    const t=p.settings
+    x.value=t.x;y.value=t.y;width.value=t.width;heightStretch.value=t.heightStretch;rotation.value=t.rotation;opacity.value=t.opacity;cutoff.value=t.cutoff;crop.value=t.crop
+    if(l)rebuildLayer()
+    baseChoice.value='';layerChoice.value='';zoom.value=100
+    await nextTick()
+    render()
+    pendingProject.value=null
+    workspaceReady.value=true
+    scheduleSave()
+    await persist()
+  } catch(e){workspaceError.value=e instanceof Error?e.message:String(e)}
+  finally{workspaceBusy.value=false}
+}
+async function startNewProject() {
+  if(workspaceBusy.value)return
+  if(workspaceReady.value && snapshot() && !window.confirm('Start a new composition? Download your current project first if you want to keep it.'))return
+  workspaceBusy.value=true
+  await persist()
+  workspaceReady.value=false
+  clearTimeout(saveTimer)
+  ++baseTicket;++layerTicket
+  base.value=null;originalLayer.value=null;baseBlob=null;overlayBlob=null
+  if(layer.value)layer.value.width=layer.value.height=0
+  layer.value=null;removed.value=0
+  reset();cutoff.value=8;crop.value=false;zoom.value=100;baseChoice.value='';layerChoice.value=''
+  await nextTick()
+  render()
+  pendingProject.value=null;workspaceReady.value=true;workspaceBusy.value=false;workspaceStatus.value='New project · add images'
+  if(props.source)await load('layer',`data:${props.source.mimeType};base64,${props.source.base64}`)
+}
+async function downloadProject() {
+  const p=snapshot()
+  if(!p || workspaceBusy.value)return
+  workspaceBusy.value=true;workspaceError.value=''
+  try{downloadWorkspaceFile(await exportProject(p),'banacanvas-project-'+Date.now()+'.bcproject.zip')}
+  catch(e){workspaceError.value=e instanceof Error?e.message:String(e)}
+  finally{workspaceBusy.value=false}
+}
+async function openProjectFile(event:Event) {
+  const input=event.target as HTMLInputElement, file=input.files?.[0];input.value=''
+  if(!file || workspaceBusy.value)return
+  if(workspaceReady.value && snapshot() && !window.confirm('Replace the current workspace with this project?'))return
+  workspaceBusy.value=true;workspaceError.value=''
+  try{await persist();await restoreProject(await importProject(file))}
+  catch(e){workspaceError.value=e instanceof Error?e.message:String(e)}
+  finally{workspaceBusy.value=false}
+}
+async function closeEditor() {
+  await persist()
+  emit('close')
+}
+function saveOnHide(){if(document.visibilityState==='hidden')void persist()}
+
 const dims = computed(() => base.value ? base.value.naturalWidth + ' × ' + base.value.naturalHeight : 'No base image')
 const layerDims = computed(() => layer.value ? layer.value.width + ' × ' + layer.value.height : 'No layer')
 function fail(e: unknown) { error.value = e instanceof Error ? e.message : String(e) }
@@ -66,10 +167,12 @@ async function load(kind: 'base' | 'layer', url: string) {
   const ticket = kind === 'base' ? ++baseTicket : ++layerTicket
   error.value = ''
   try {
-    const img = await decode(url)
+    const [img,blob] = await Promise.all([decode(url),fetch(url).then(r=>r.blob())])
     if (disposed || ticket !== (kind === 'base' ? baseTicket : layerTicket)) return
-    if (kind === 'base') base.value = img
-    else { originalLayer.value = img; rebuildLayer() }
+    if(blob.size>40*1024*1024)throw new Error('Image exceeds 40 MB workspace limit')
+    if (kind === 'base') {base.value = img;baseBlob=blob}
+    else { originalLayer.value = img;overlayBlob=blob; rebuildLayer() }
+    scheduleSave()
     await nextTick()
     render()
   } catch (e) { if (!disposed) fail(e) }
@@ -224,22 +327,56 @@ async function exportImage(kind: 'layer' | 'composite', asReference = false) {
     busy.value = false
   }
 }
-watch([cutoff, crop], rebuildLayer)
-watch([x, y, width, heightStretch, rotation, opacity], render)
-onMounted(() => {
-  if (props.source) void load('layer', `data:${props.source.mimeType};base64,${props.source.base64}`)
+watch([cutoff, crop],()=>{rebuildLayer();scheduleSave()})
+watch([x, y, width, heightStretch, rotation, opacity],()=>{render();scheduleSave()})
+onMounted(async () => {
+  document.addEventListener('visibilitychange',saveOnHide)
+  try {
+    const p=await readLastProject()
+    if(disposed)return
+    pendingProject.value=p
+    workspaceBusy.value=false
+    if(p)workspaceStatus.value='Previous project available'
+    else await startNewProject()
+  }catch(e){
+    if(disposed)return
+    workspaceBusy.value=false
+    workspaceError.value='Cannot read workspace: '+(e instanceof Error?e.message:String(e))
+    await startNewProject()
+  }
 })
-onBeforeUnmount(() => { disposed = true; if (layer.value) layer.value.width = layer.value.height = 0 })
+onBeforeUnmount(() => {
+  void persist()
+  disposed = true
+  clearTimeout(saveTimer)
+  document.removeEventListener('visibilitychange',saveOnHide)
+  if (layer.value) layer.value.width = layer.value.height = 0
+})
 </script>
 
 <template>
   <Teleport to="body">
-    <div class="fixed inset-0 z-[70] overflow-y-auto overflow-x-hidden bg-gray-950/90 p-2 sm:p-6" role="dialog" aria-modal="true" aria-label="Local Layer Editor" @keydown.esc="fullscreenOpen ? closeFullscreen() : emit('close')">
+    <div class="fixed inset-0 z-[70] overflow-y-auto overflow-x-hidden bg-gray-950/90 p-2 sm:p-6" role="dialog" aria-modal="true" aria-label="Local Layer Editor" @keydown.esc="fullscreenOpen ? closeFullscreen() : closeEditor()">
       <div class="mx-auto w-full min-w-0 max-w-5xl rounded-xl bg-white p-3 text-gray-900 dark:bg-gray-900 dark:text-gray-100 sm:p-5">
         <header class="mb-3 flex items-center justify-between gap-2">
           <div><h2 class="font-semibold">Local Layer Editor · experimental</h2><p class="text-xs text-gray-500">Browser only · no API requests · originals unchanged</p></div>
-          <button type="button" class="rounded border px-3 py-2" @click="emit('close')">Close</button>
+          <button type="button" class="rounded border px-3 py-2" @click="closeEditor">Close</button>
         </header>
+        <section class="mb-3 space-y-2 rounded-lg border border-violet-400/60 p-2" aria-label="Workspace project">
+          <div class="flex flex-wrap items-center justify-between gap-2"><h3 class="text-sm font-semibold">Workspace · project</h3><span class="text-xs text-gray-500" role="status">{{ workspaceStatus }}</span></div>
+          <div v-if="pendingProject && !workspaceReady" class="space-y-2">
+            <p class="text-sm">Previous composition saved {{ new Date(pendingProject.savedAt).toLocaleString() }}. Resume or start a new one.</p>
+            <button type="button" :disabled="workspaceBusy" class="rounded bg-violet-600 px-3 py-2 text-sm text-white disabled:opacity-40" @click="restoreProject(pendingProject)">Restore last project</button>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button type="button" :disabled="workspaceBusy" class="rounded border px-3 py-2 text-sm disabled:opacity-40" @click="startNewProject">New project</button>
+            <button type="button" :disabled="workspaceBusy || !workspaceReady || (!base && !layer)" class="rounded border px-3 py-2 text-sm disabled:opacity-40" @click="downloadProject">Download project</button>
+            <label class="cursor-pointer rounded border px-3 py-2 text-sm">Open project<input type="file" accept=".zip,.bcproject,application/zip" class="sr-only" :disabled="workspaceBusy" @change="openProjectFile" /></label>
+          </div>
+          <p v-if="workspaceError" role="alert" class="text-xs text-red-500">{{ workspaceError }}</p>
+          <p class="text-xs text-gray-500">Autosave is local to this browser and site address. Download project ZIP to move between versions or devices.</p>
+        </section>
+        <div v-show="workspaceReady" :inert="workspaceBusy">
         <div ref="librarySection" class="mb-3">
           <button type="button" class="w-full rounded-lg border border-violet-500 px-3 py-2 text-sm font-medium text-violet-600 dark:text-violet-300" :aria-expanded="libraryOpen" @click="toggleLibrary">{{ libraryOpen ? 'Hide Asset Library' : 'Open Asset Library' }}</button>
           <AssetLibraryPanel v-if="libraryOpen" class="mt-2" :can-save-layer="Boolean(layer) && !busy" :get-layer="getLibraryLayer" :can-add-reference="canAddReference" @use="useLibraryAsset" @reference="(data,mime) => emit('addReference',data,mime)" />
@@ -310,6 +447,7 @@ onBeforeUnmount(() => { disposed = true; if (layer.value) layer.value.width = la
             </div>
             <p class="text-xs text-gray-500">Export uses full image resolution. Preview is scaled. Canvas placement does not invent missing parts; the base photo remains underneath.</p>
           </div>
+        </div>
         </div>
       </div>
     </div>
