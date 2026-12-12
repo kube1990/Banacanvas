@@ -1,0 +1,196 @@
+<script setup lang="ts">
+import { ref, shallowRef, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import type { InputImage } from '../types'
+import { cleanAlpha, alphaBounds } from '../localImageLayers'
+
+const props = defineProps<{ source?: { base64: string; mimeType: string } | null; references: InputImage[]; canAddReference: boolean }>()
+const emit = defineEmits<{ (e: 'close'): void; (e: 'addReference', base64: string, mimeType: string): void }>()
+const base = shallowRef<HTMLImageElement | null>(null)
+const originalLayer = shallowRef<HTMLImageElement | null>(null)
+const layer = shallowRef<HTMLCanvasElement | null>(null)
+const preview = ref<HTMLCanvasElement | null>(null)
+const cutoff = ref(8)
+const crop = ref(false)
+const x = ref(50), y = ref(50), width = ref(70), rotation = ref(0), opacity = ref(100)
+const baseChoice = ref(''), layerChoice = ref('')
+const error = ref('')
+const removed = ref(0)
+const busy = ref(false)
+let disposed = false
+let baseTicket = 0, layerTicket = 0
+const dims = computed(() => base.value ? base.value.naturalWidth + ' × ' + base.value.naturalHeight : 'No base image')
+const layerDims = computed(() => layer.value ? layer.value.width + ' × ' + layer.value.height : 'No layer')
+function fail(e: unknown) { error.value = e instanceof Error ? e.message : String(e) }
+function decode(url: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image()
+    img.onload = () => {
+      if (img.naturalWidth * img.naturalHeight > 32_000_000) reject(new Error('Image exceeds the 32 MP local editing limit.'))
+      else resolve(img)
+    }
+    img.onerror = () => reject(new Error('Cannot decode image.'))
+    img.src = url
+  })
+}
+async function load(kind: 'base' | 'layer', url: string) {
+  const ticket = kind === 'base' ? ++baseTicket : ++layerTicket
+  error.value = ''
+  try {
+    const img = await decode(url)
+    if (disposed || ticket !== (kind === 'base' ? baseTicket : layerTicket)) return
+    if (kind === 'base') base.value = img
+    else { originalLayer.value = img; rebuildLayer() }
+    await nextTick()
+    render()
+  } catch (e) { if (!disposed) fail(e) }
+}
+async function chooseFile(kind: 'base' | 'layer', event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  const url = URL.createObjectURL(file)
+  try { await load(kind, url) } finally { URL.revokeObjectURL(url) }
+}
+function chooseReference(kind: 'base' | 'layer', id: string) {
+  const image = props.references.find(r => r.id === id)
+  if (image) void load(kind, `data:${image.mimeType};base64,${image.base64}`)
+}
+function rebuildLayer() {
+  const img = originalLayer.value
+  if (!img) return
+  try {
+    const c = document.createElement('canvas')
+    c.width = img.naturalWidth; c.height = img.naturalHeight
+    const ctx = c.getContext('2d', { willReadFrequently: true })
+    if (!ctx) throw new Error('Canvas unavailable.')
+    ctx.drawImage(img, 0, 0)
+    const pixels = ctx.getImageData(0, 0, c.width, c.height)
+    removed.value = cleanAlpha(pixels.data, cutoff.value)
+    ctx.putImageData(pixels, 0, 0)
+    const bounds = crop.value ? alphaBounds(pixels.data, c.width, c.height) : null
+    let output = c
+    if (bounds) {
+      output = document.createElement('canvas')
+      output.width = bounds.width; output.height = bounds.height
+      const trimmed = output.getContext('2d')
+      if (!trimmed) throw new Error('Canvas unavailable.')
+      trimmed.drawImage(c, bounds.x, bounds.y, bounds.width, bounds.height, 0, 0, bounds.width, bounds.height)
+      c.width = c.height = 0
+    }
+    if (layer.value) layer.value.width = layer.value.height = 0
+    layer.value = output
+    render()
+  } catch (e) { fail(e) }
+}
+function draw(c: HTMLCanvasElement, maxSize?: number) {
+  const b = base.value, l = layer.value
+  const w = b?.naturalWidth ?? l?.width ?? 1, h = b?.naturalHeight ?? l?.height ?? 1
+  const scale = maxSize ? Math.min(1, maxSize / Math.max(w, h)) : 1
+  c.width = Math.max(1, Math.round(w * scale)); c.height = Math.max(1, Math.round(h * scale))
+  const ctx = c.getContext('2d')
+  if (!ctx) throw new Error('Canvas unavailable.')
+  ctx.imageSmoothingQuality = 'high'
+  if (b) ctx.drawImage(b, 0, 0, c.width, c.height)
+  if (l) {
+    if (!b) { ctx.drawImage(l, 0, 0, c.width, c.height); return }
+    const dw = c.width * width.value / 100, dh = dw * l.height / l.width
+    ctx.save()
+    ctx.translate(c.width * x.value / 100, c.height * y.value / 100)
+    ctx.rotate(rotation.value * Math.PI / 180)
+    ctx.globalAlpha = opacity.value / 100
+    ctx.drawImage(l, -dw / 2, -dh / 2, dw, dh)
+    ctx.restore()
+  }
+}
+function render() {
+  if (!preview.value) return
+  try { draw(preview.value, 1200) } catch (e) { fail(e) }
+}
+function reset() { x.value = 50; y.value = 50; width.value = 70; rotation.value = 0; opacity.value = 100 }
+function canvasBlob(c: HTMLCanvasElement): Promise<Blob> {
+  return new Promise((resolve, reject) => c.toBlob(b => b ? resolve(b) : reject(new Error('PNG export failed.')), 'image/png'))
+}
+async function exportImage(kind: 'layer' | 'composite', asReference = false) {
+  if (busy.value || !layer.value) return
+  busy.value = true; error.value = ''
+  let output: HTMLCanvasElement | undefined
+  try {
+    if (kind === 'layer') output = layer.value
+    else { output = document.createElement('canvas'); draw(output) }
+    const blob = await canvasBlob(output)
+    if (asReference) {
+      const data = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(String(reader.result))
+        reader.onerror = () => reject(new Error('PNG read failed.'))
+        reader.readAsDataURL(blob)
+      })
+      if (!disposed) emit('addReference', data.slice(data.indexOf(',') + 1), 'image/png')
+    } else {
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a'); a.href = url
+      a.download = 'banacanvas-' + kind + '-' + Date.now() + '.png'
+      document.body.appendChild(a); a.click(); a.remove()
+      setTimeout(() => URL.revokeObjectURL(url), 30000)
+    }
+  } catch (e) { fail(e) }
+  finally {
+    if (output && kind === 'composite') output.width = output.height = 0
+    busy.value = false
+  }
+}
+watch([cutoff, crop], rebuildLayer)
+watch([x, y, width, rotation, opacity], render)
+onMounted(() => {
+  if (props.source) void load('layer', `data:${props.source.mimeType};base64,${props.source.base64}`)
+})
+onBeforeUnmount(() => { disposed = true; if (layer.value) layer.value.width = layer.value.height = 0 })
+</script>
+
+<template>
+  <Teleport to="body">
+    <div class="fixed inset-0 z-[70] overflow-y-auto bg-gray-950/90 p-2 sm:p-6" role="dialog" aria-modal="true" aria-label="Local Layer Editor" @keydown.esc="emit('close')">
+      <div class="mx-auto max-w-5xl rounded-xl bg-white p-3 text-gray-900 dark:bg-gray-900 dark:text-gray-100 sm:p-5">
+        <header class="mb-3 flex items-center justify-between gap-2">
+          <div><h2 class="font-semibold">Local Layer Editor · experimental</h2><p class="text-xs text-gray-500">Browser only · no API requests · originals unchanged</p></div>
+          <button type="button" class="rounded border px-3 py-2" @click="emit('close')">Close</button>
+        </header>
+        <div class="grid gap-3 md:grid-cols-2">
+          <div class="min-w-0 space-y-3">
+            <label class="block text-sm">Base photo <input type="file" accept="image/*" class="mt-1 block w-full text-xs" @change="chooseFile('base', $event)" /></label>
+            <select v-if="references.length" v-model="baseChoice" class="w-full rounded border bg-transparent p-2 text-sm" @change="chooseReference('base', baseChoice)">
+              <option value="">Or choose base from references</option><option v-for="(r,i) in references" :key="r.id" :value="r.id">Reference {{ i+1 }}</option>
+            </select>
+            <label class="block text-sm">Overlay PNG <input type="file" accept="image/png,image/webp" class="mt-1 block w-full text-xs" @change="chooseFile('layer', $event)" /></label>
+            <select v-if="references.length" v-model="layerChoice" class="w-full rounded border bg-transparent p-2 text-sm" @change="chooseReference('layer', layerChoice)">
+              <option value="">Or choose overlay from references</option><option v-for="(r,i) in references" :key="r.id" :value="r.id">Reference {{ i+1 }}</option>
+            </select>
+            <p class="text-xs text-gray-500">Base: {{ dims }} · Layer: {{ layerDims }}</p>
+            <label class="block text-sm">Alpha cleanup threshold: {{ cutoff }}<input v-model.number="cutoff" type="range" min="0" max="64" class="block w-full accent-violet-600" :disabled="!layer || busy" /></label>
+            <p class="text-xs text-gray-500">{{ removed.toLocaleString() }} low-alpha pixels removed. 0 = no cleanup.</p>
+            <label class="flex items-center gap-2 text-sm"><input v-model="crop" type="checkbox" :disabled="!layer || busy" /> Trim transparent border (changes alignment)</label>
+            <div class="space-y-2" v-if="base && layer">
+              <label class="block text-sm">X position: {{ x }}%<input v-model.number="x" type="range" min="-50" max="150" step="0.1" class="block w-full accent-violet-600" /></label>
+              <label class="block text-sm">Y position: {{ y }}%<input v-model.number="y" type="range" min="-50" max="150" step="0.1" class="block w-full accent-violet-600" /></label>
+              <label class="block text-sm">Layer width: {{ width }}%<input v-model.number="width" type="range" min="1" max="200" step="0.1" class="block w-full accent-violet-600" /></label>
+              <label class="block text-sm">Rotation: {{ rotation }}°<input v-model.number="rotation" type="range" min="-180" max="180" step="0.5" class="block w-full accent-violet-600" /></label>
+              <label class="block text-sm">Opacity: {{ opacity }}%<input v-model.number="opacity" type="range" min="0" max="100" class="block w-full accent-violet-600" /></label>
+              <button type="button" class="rounded border px-3 py-2 text-sm" @click="reset">Reset placement</button>
+            </div>
+          </div>
+          <div class="min-w-0 space-y-3">
+            <canvas ref="preview" class="mx-auto max-h-[65vh] max-w-full rounded border" style="background-color:#e5e7eb;background-image:conic-gradient(#bfc3ca 25%,#e5e7eb 0 50%,#bfc3ca 0 75%,#e5e7eb 0);background-size:20px 20px" />
+            <p v-if="error" role="alert" class="text-sm text-red-500">{{ error }}</p>
+            <div class="flex flex-wrap gap-2">
+              <button type="button" :disabled="!layer || busy" class="rounded bg-violet-600 px-3 py-2 text-sm text-white disabled:opacity-40" @click="exportImage('layer')">Download cleaned layer PNG</button>
+              <button type="button" :disabled="!base || !layer || busy" class="rounded bg-violet-600 px-3 py-2 text-sm text-white disabled:opacity-40" @click="exportImage('composite')">Download composite PNG</button>
+              <button type="button" :disabled="!base || !layer || busy || !canAddReference" class="rounded border px-3 py-2 text-sm disabled:opacity-40" @click="exportImage('composite', true)">Add composite to references</button>
+            </div>
+            <p class="text-xs text-gray-500">Export uses full image resolution. Preview is scaled. Canvas placement does not invent missing parts; the base photo remains underneath.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </Teleport>
+</template>
