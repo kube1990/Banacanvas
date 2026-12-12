@@ -1,3 +1,5 @@
+import JSZip from 'jszip'
+
 export interface AssetInfo {
   id: string
   name: string
@@ -100,4 +102,58 @@ export async function makeAssetDraft(blob: Blob, name: string, category: string)
     ctx.drawImage(bitmap,0,0,canvas.width,canvas.height)
     return {name,category,mimeType:blob.type,width,height,thumbnail:canvas.toDataURL('image/png')}
   } finally {bitmap.close();canvas.width=canvas.height=0}
+}
+
+const BACKUP_LIMIT = 150*1024*1024
+const BACKUP_COUNT = 200
+export async function exportAssetLibrary():Promise<Blob> {
+  const items=await listAssets()
+  if(items.length>BACKUP_COUNT || items.reduce((n,a)=>n+a.size,0)>BACKUP_LIMIT) throw new Error('Backup exceeds mobile limit: 200 assets or 150 MB')
+  const zip=new JSZip()
+  const manifest=[]
+  for(const a of items) {
+    const blob=await loadAsset(a.id)
+    const file='assets/'+a.id+'.image'
+    zip.file(file,await blob.arrayBuffer())
+    manifest.push({id:a.id,name:a.name,category:a.category,mimeType:a.mimeType,createdAt:a.createdAt,size:blob.size,file})
+  }
+  zip.file('library.json',JSON.stringify({version:1,assets:manifest}))
+  return zip.generateAsync({type:'blob',compression:'STORE'})
+}
+export async function importAssetLibrary(file:Blob):Promise<{added:number;skipped:number}> {
+  if(file.size>BACKUP_LIMIT+1024*1024)throw new Error('Backup exceeds 150 MB limit')
+  const zip=await JSZip.loadAsync(await file.arrayBuffer())
+  const entry=zip.file('library.json')
+  if(!entry)throw new Error('Not a BananaCanvas asset library backup')
+  const raw=await entry.async('string')
+  if(raw.length>1024*1024)throw new Error('Invalid library manifest')
+  const m=JSON.parse(raw)
+  if(m.version!==1 || !Array.isArray(m.assets) || m.assets.length>BACKUP_COUNT)throw new Error('Unsupported library backup')
+  const existing=new Set((await listAssets()).map(a=>a.id))
+  const ids=new Set<string>()
+  const rows:{info:AssetInfo;bytes:ArrayBuffer}[]=[]
+  let total=0,skipped=0
+  for(const a of m.assets) {
+    if(!a || typeof a.id!=='string' || !/^[a-zA-Z0-9-]{1,80}$/.test(a.id) || ids.has(a.id) ||
+       typeof a.name!=='string' || !a.name.trim() || typeof a.category!=='string' || !Number.isFinite(a.createdAt) ||
+       !(ASSET_TYPES as readonly string[]).includes(a.mimeType) || !Number.isInteger(a.size) || a.size<1 || a.size>40*1024*1024 ||
+       a.file!=='assets/'+a.id+'.image')throw new Error('Invalid asset in backup')
+    ids.add(a.id);total+=a.size
+    if(total>BACKUP_LIMIT)throw new Error('Backup exceeds 150 MB limit')
+    if(existing.has(a.id)){skipped++;continue}
+    const image=zip.file(a.file)
+    if(!image)throw new Error('Missing asset: '+a.name)
+    const bytes=await image.async('arraybuffer')
+    if(bytes.byteLength!==a.size)throw new Error('Invalid asset size: '+a.name)
+    const draft=await makeAssetDraft(new Blob([bytes],{type:a.mimeType}),a.name.trim().slice(0,120),a.category.trim().slice(0,60))
+    rows.push({info:{...draft,id:a.id,createdAt:a.createdAt,size:bytes.byteLength},bytes})
+  }
+  // All images are decoded and validated before a single atomic transaction.
+  await write(tx=>{
+    for(const row of rows){
+      tx.objectStore('metadata').add(row.info,row.info.id)
+      tx.objectStore('images').add(row.bytes,row.info.id)
+    }
+  })
+  return {added:rows.length,skipped}
 }
