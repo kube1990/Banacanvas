@@ -21,11 +21,12 @@ async function closeFullscreen() {
   fullscreenButton.value?.focus({ preventScroll: true })
 }
 const previewAspect = computed(() => base.value ? base.value.naturalWidth / base.value.naturalHeight : layer.value ? layer.value.width / layer.value.height : 1)
-const overlayHeight = computed(() => layer.value ? width.value * previewAspect.value * layer.value.height / layer.value.width : 0)
-const activeGesture = shallowRef<{ id: number; mode: 'move' | 'scale' | 'rotate'; startX: number; startY: number; x: number; y: number; width: number; rotation: number; cx: number; cy: number; distance: number; angle: number; stageWidth: number; stageHeight: number } | null>(null)
+const overlayHeight = computed(() => layer.value ? width.value * previewAspect.value * layer.value.height / layer.value.width * heightStretch.value : 0)
+type GestureMode = 'move' | 'scale' | 'rotate' | 'left' | 'right' | 'top' | 'bottom'
+const activeGesture = shallowRef<{ id: number; mode: GestureMode; startX: number; startY: number; x: number; y: number; width: number; heightStretch: number; overlayHeight: number; rotation: number; cx: number; cy: number; distance: number; angle: number; stageWidth: number; stageHeight: number } | null>(null)
 const cutoff = ref(8)
 const crop = ref(false)
-const x = ref(50), y = ref(50), width = ref(70), rotation = ref(0), opacity = ref(100)
+const x = ref(50), y = ref(50), width = ref(70), heightStretch = ref(1), rotation = ref(0), opacity = ref(100)
 const baseChoice = ref(''), layerChoice = ref('')
 const error = ref('')
 const removed = ref(0)
@@ -108,7 +109,7 @@ function draw(c: HTMLCanvasElement, maxSize?: number, includeLayer = true) {
   if (b) ctx.drawImage(b, 0, 0, c.width, c.height)
   if (l && includeLayer) {
     if (!b) { ctx.drawImage(l, 0, 0, c.width, c.height); return }
-    const dw = c.width * width.value / 100, dh = dw * l.height / l.width
+    const dw = c.width * width.value / 100, dh = dw * l.height / l.width * heightStretch.value
     ctx.save()
     ctx.translate(c.width * x.value / 100, c.height * y.value / 100)
     ctx.rotate(rotation.value * Math.PI / 180)
@@ -123,7 +124,7 @@ function render() {
   try { draw(preview.value, 1200) } catch (e) { fail(e) }
 }
 function clamp(value: number, min: number, max: number) { return Math.min(max, Math.max(min, value)) }
-function beginGesture(event: PointerEvent, mode: 'move' | 'scale' | 'rotate') {
+function beginGesture(event: PointerEvent, mode: GestureMode) {
   if (busy.value || !base.value || !layer.value || !stage.value || activeGesture.value || event.button !== 0) return
   const rect = stage.value.getBoundingClientRect()
   if (!rect.width || !rect.height) return
@@ -133,7 +134,7 @@ function beginGesture(event: PointerEvent, mode: 'move' | 'scale' | 'rotate') {
   const target = event.currentTarget as HTMLElement
   target.setPointerCapture(event.pointerId)
   activeGesture.value = { id: event.pointerId, mode, startX: event.clientX, startY: event.clientY, x: x.value, y: y.value,
-    width: width.value, rotation: rotation.value, cx, cy, distance: Math.max(1, Math.hypot(dx,dy)), angle: Math.atan2(dy,dx),
+    width: width.value, heightStretch: heightStretch.value, overlayHeight: overlayHeight.value, rotation: rotation.value, cx, cy, distance: Math.max(1, Math.hypot(dx,dy)), angle: Math.atan2(dy,dx),
     stageWidth: rect.width, stageHeight: rect.height }
 }
 function moveGesture(event: PointerEvent) {
@@ -144,15 +145,38 @@ function moveGesture(event: PointerEvent) {
     y.value = clamp(g.y + (event.clientY-g.startY)/g.stageHeight*100, -50, 150)
   } else if (g.mode === 'scale') {
     width.value = clamp(g.width * Math.hypot(event.clientX-g.cx,event.clientY-g.cy)/g.distance, 1, 200)
-  } else {
+  } else if (g.mode === 'rotate') {
     const delta = (Math.atan2(event.clientY-g.cy,event.clientX-g.cx)-g.angle)*180/Math.PI
     rotation.value = ((g.rotation+delta+540)%360)-180
+  } else {
+    // Resize along the rotated object's own axes. Keep the opposite edge fixed.
+    const a = g.rotation * Math.PI / 180, cos = Math.cos(a), sin = Math.sin(a)
+    const dx = event.clientX-g.startX, dy = event.clientY-g.startY
+    const horizontal = g.mode === 'left' || g.mode === 'right'
+    const sign = g.mode === 'left' || g.mode === 'top' ? -1 : 1
+    const initialW = g.stageWidth*g.width/100, initialH = g.stageHeight*g.overlayHeight/100
+    if (initialW <= 0 || initialH <= 0) return
+    const projected = horizontal ? dx*cos+dy*sin : -dx*sin+dy*cos
+    let delta: number
+    if (horizontal) {
+      const nextW = clamp(initialW+sign*projected, Math.max(g.stageWidth/100,initialW*g.heightStretch/5), Math.min(g.stageWidth*2,initialW*g.heightStretch/0.15))
+      width.value = nextW/g.stageWidth*100
+      heightStretch.value = g.heightStretch*initialW/nextW
+      delta = nextW-initialW
+    } else {
+      const nextH = clamp(initialH+sign*projected, initialH*0.15/g.heightStretch, initialH*5/g.heightStretch)
+      heightStretch.value = g.heightStretch*nextH/initialH
+      delta = nextH-initialH
+    }
+    const shift = sign*delta/2
+    x.value = clamp(g.x + shift*(horizontal ? cos : -sin)/g.stageWidth*100,-50,150)
+    y.value = clamp(g.y + shift*(horizontal ? sin : cos)/g.stageHeight*100,-50,150)
   }
 }
 function finishGesture(event: PointerEvent) {
   if (activeGesture.value?.id === event.pointerId) activeGesture.value = null
 }
-function reset() { x.value = 50; y.value = 50; width.value = 70; rotation.value = 0; opacity.value = 100 }
+function reset() { x.value = 50; y.value = 50; width.value = 70; heightStretch.value = 1; rotation.value = 0; opacity.value = 100 }
 function canvasBlob(c: HTMLCanvasElement): Promise<Blob> {
   return new Promise((resolve, reject) => c.toBlob(b => b ? resolve(b) : reject(new Error('PNG export failed.')), 'image/png'))
 }
@@ -186,7 +210,7 @@ async function exportImage(kind: 'layer' | 'composite', asReference = false) {
   }
 }
 watch([cutoff, crop], rebuildLayer)
-watch([x, y, width, rotation, opacity], render)
+watch([x, y, width, heightStretch, rotation, opacity], render)
 onMounted(() => {
   if (props.source) void load('layer', `data:${props.source.mimeType};base64,${props.source.base64}`)
 })
@@ -215,14 +239,17 @@ onBeforeUnmount(() => { disposed = true; if (layer.value) layer.value.width = la
             <label class="block text-sm">Alpha cleanup threshold: {{ cutoff }}<input v-model.number="cutoff" type="range" min="0" max="64" class="block w-full accent-violet-600" :disabled="!layer || busy" /></label>
             <p class="text-xs text-gray-500">{{ removed.toLocaleString() }} low-alpha pixels removed. 0 = no cleanup.</p>
             <label class="flex items-center gap-2 text-sm"><input v-model="crop" type="checkbox" :disabled="!layer || busy" /> Trim transparent border (changes alignment)</label>
-            <div class="space-y-2" v-if="base && layer">
+            <details class="space-y-2 rounded border border-gray-300 p-2 dark:border-gray-700" v-if="base && layer">
+              <summary class="cursor-pointer text-sm font-medium">Advanced · precise transform</summary>
               <label class="block text-sm">X position: {{ x.toFixed(1) }}%<input v-model.number="x" type="range" min="-50" max="150" step="0.1" class="block w-full accent-violet-600" /></label>
               <label class="block text-sm">Y position: {{ y.toFixed(1) }}%<input v-model.number="y" type="range" min="-50" max="150" step="0.1" class="block w-full accent-violet-600" /></label>
               <label class="block text-sm">Layer width: {{ width.toFixed(1) }}%<input v-model.number="width" type="range" min="1" max="200" step="0.1" class="block w-full accent-violet-600" /></label>
+              <label class="block text-sm">Height stretch: {{ (heightStretch*100).toFixed(0) }}%<input v-model.number="heightStretch" type="range" min="0.15" max="5" step="0.01" class="block w-full accent-violet-600" /></label>
+              <button type="button" class="rounded border px-3 py-2 text-sm" @click="heightStretch = 1">Restore proportions</button>
               <label class="block text-sm">Rotation: {{ rotation.toFixed(1) }}°<input v-model.number="rotation" type="range" min="-180" max="180" step="0.5" class="block w-full accent-violet-600" /></label>
               <label class="block text-sm">Opacity: {{ opacity }}%<input v-model.number="opacity" type="range" min="0" max="100" class="block w-full accent-violet-600" /></label>
               <button type="button" class="rounded border px-3 py-2 text-sm" @click="reset">Reset placement</button>
-            </div>
+            </details>
           </div>
           <div class="order-1 min-w-0 space-y-3 lg:order-2">
             <div class="flex flex-wrap items-center gap-2 text-xs">
@@ -233,7 +260,7 @@ onBeforeUnmount(() => { disposed = true; if (layer.value) layer.value.width = la
               <label class="flex items-center gap-1"><input v-model="showHandles" type="checkbox" /> Object move</label>
               <button ref="fullscreenButton" type="button" :disabled="(!base && !layer) || busy" class="rounded bg-violet-600 px-3 py-2 text-white disabled:opacity-40" @click="fullscreenOpen = true">⛶ Preview Fullscreen</button>
             </div>
-            <p v-if="base && layer" class="text-xs text-gray-500">Drag inside the box to move. Drag a corner to resize proportionally. Drag the top circle to rotate. Hide Object move for a clean preview.</p>
+            <p v-if="base && layer" class="text-xs text-gray-500">Drag inside to move. Corners scale proportionally; square side handles stretch width or height. Top circle rotates. Advanced controls are below.</p>
             <div class="relative w-full overflow-auto rounded border" style="max-height:70vh;overscroll-behavior:contain">
               <div class="mx-auto" :style="{width: zoom+'%', maxWidth: zoom===100 ? 'min(100%, '+(65*previewAspect)+'vh)' : 'none'}">
                 <div ref="stage" class="relative w-full select-none" :style="{aspectRatio:String(previewAspect),backgroundColor:'#e5e7eb',backgroundImage:'conic-gradient(#bfc3ca 25%,#e5e7eb 0 50%,#bfc3ca 0 75%,#e5e7eb 0)',backgroundSize:'20px 20px'}"
@@ -243,6 +270,9 @@ onBeforeUnmount(() => { disposed = true; if (layer.value) layer.value.width = la
                     <button type="button" aria-label="Move overlay" class="absolute inset-0 cursor-move bg-transparent" style="touch-action:none" @pointerdown.stop.prevent="beginGesture($event,'move')" />
                     <button v-for="corner in ['tl','tr','bl','br']" :key="corner" type="button" :aria-label="'Resize overlay '+corner" class="absolute z-10 h-7 w-7 rounded-full cursor-nwse-resize" :style="{left:corner.endsWith('l')?'0%':'100%',top:corner.startsWith('t')?'0%':'100%',transform:'translate(-50%,-50%)',touchAction:'none'}" @pointerdown.stop.prevent="beginGesture($event,'scale')">
                       <span class="mx-auto block h-3.5 w-3.5 rounded-full border-2 border-violet-600 bg-white shadow" />
+                    </button>
+                    <button v-for="side in (['left','right','top','bottom'] as const)" :key="side" type="button" :aria-label="'Stretch '+side" class="absolute z-10 flex h-7 w-7 items-center justify-center" :class="side==='left'||side==='right'?'cursor-ew-resize':'cursor-ns-resize'" :style="{left:side==='left'?'0%':side==='right'?'100%':'50%',top:side==='top'?'0%':side==='bottom'?'100%':'50%',transform:'translate(-50%,-50%)',touchAction:'none'}" @pointerdown.stop.prevent="beginGesture($event,side)">
+                      <span class="block h-3 w-3 rounded-sm border-2 border-violet-600 bg-white shadow" />
                     </button>
                     <div class="pointer-events-none absolute left-1/2 h-6 w-px -translate-x-1/2 bg-violet-400" style="bottom:100%" />
                     <button type="button" aria-label="Rotate overlay" class="absolute left-1/2 z-10 h-8 w-8 -translate-x-1/2 rounded-full cursor-grab" style="bottom:calc(100% + 8px);touch-action:none" @pointerdown.stop.prevent="beginGesture($event,'rotate')">
