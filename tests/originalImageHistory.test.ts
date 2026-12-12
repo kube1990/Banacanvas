@@ -34,4 +34,21 @@ describe('original generated image history', () => {
     expect(await zip.file('images/original-png-test.png')?.async('base64')).toBe(png)
     await restored.clearAll()
   })
+  it('keeps Nano Banana 3 PNG input bytes when restoring and exporting history', async () => {
+    setActivePinia(createPinia())
+    const store = useHistoryStore()
+    await store.clearAll()
+    const saved = await store.addEntry({
+      id: 'native-png-reference-test', timestamp: 124, prompt: 'fixture',
+      config: { provider: 'gemini', model: 'gemini-nano-banana-3', imageBackground: 'transparent' },
+      imageBase64: png, imageMimeType: 'image/png',
+      inputImages: [{ base64: png, mimeType: 'image/png' }],
+    })
+    expect(saved.inputImages).toEqual([{ base64: png, mimeType: 'image/png' }])
+    setActivePinia(createPinia())
+    const restored = useHistoryStore()
+    await restored.init()
+    expect(restored.entries.find(item => item.id === saved.id)?.inputImages).toEqual(saved.inputImages)
+    await restored.clearAll()
+  })
 })
