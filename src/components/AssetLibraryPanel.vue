@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
-import { listAssets, saveAsset, loadAsset, removeAsset, renameAsset, makeAssetDraft, type AssetInfo } from '../assetLibrary'
+import { listAssets, saveAsset, loadAsset, removeAsset, renameAsset, makeAssetDraft, exportAssetLibrary, importAssetLibrary, type AssetInfo } from '../assetLibrary'
+import { downloadWorkspaceFile } from '../workspaceProject'
 
 const props = defineProps<{ canSaveLayer: boolean; getLayer: () => Promise<Blob>; canAddReference: boolean }>()
 const emit = defineEmits<{ (e:'use', kind:'base'|'layer', blob:Blob): void; (e:'reference', base64:string, mimeType:string):void }>()
@@ -64,6 +65,19 @@ function download(asset:AssetInfo) { void run(async () => {
   document.body.appendChild(a); a.click(); a.remove()
   setTimeout(()=>URL.revokeObjectURL(url),30000)
 }) }
+function backupLibrary() { void run(async()=>{
+  downloadWorkspaceFile(await exportAssetLibrary(),'banacanvas-assets-'+Date.now()+'.zip')
+  status.value='Library backup prepared'
+}) }
+function restoreLibrary(event:Event) {
+  const input=event.target as HTMLInputElement,file=input.files?.[0];input.value=''
+  if(!file)return
+  void run(async()=>{
+    const result=await importAssetLibrary(file)
+    await refresh()
+    status.value='Imported '+result.added+' assets; '+result.skipped+' existing assets skipped'
+  })
+}
 function beginRename(a:AssetInfo) { renameId.value=a.id; renameName.value=a.name; renameCategory.value=a.category }
 function applyRename() { void run(async () => { await renameAsset(renameId.value,renameName.value,renameCategory.value); renameId.value=''; await refresh(); status.value='Asset updated' }) }
 function confirmDelete(a:AssetInfo) { void run(async () => { await removeAsset(a.id); deleteId.value=''; await refresh(); status.value='Asset removed from this library' }) }
@@ -78,6 +92,14 @@ onBeforeUnmount(()=> { disposed=true })
       <span class="text-xs text-gray-500">Local · no API charges</span>
     </div>
     <p class="text-xs text-gray-500">Save equipment once, reuse on any photo. Stored in this browser at this site address; download important originals as backups.</p>
+    <details class="rounded border p-2">
+      <summary class="cursor-pointer text-sm font-medium">Backup / Restore Library</summary>
+      <p class="my-2 text-xs text-gray-500">Portable ZIP includes original images and categories. Import adds missing assets without overwriting existing entries. Up to 200 assets / 150 MB per backup.</p>
+      <div class="flex flex-wrap gap-2">
+        <button type="button" :disabled="busy || !items.length" class="rounded border px-3 py-2 text-sm disabled:opacity-40" @click="backupLibrary">Download library ZIP</button>
+        <label class="cursor-pointer rounded border px-3 py-2 text-sm">Import library ZIP<input type="file" accept=".zip,application/zip" class="sr-only" :disabled="busy" @change="restoreLibrary" /></label>
+      </div>
+    </details>
     <div class="grid gap-2 sm:grid-cols-2">
       <label class="text-xs">Asset name<input v-model="name" maxlength="120" placeholder="JJ-CCR DSV · front" class="mt-1 block w-full rounded border bg-transparent p-2 text-sm" /></label>
       <label class="text-xs">Category<input v-model="category" maxlength="60" placeholder="Equipment / Models / Masks" class="mt-1 block w-full rounded border bg-transparent p-2 text-sm" /></label>
