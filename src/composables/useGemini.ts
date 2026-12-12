@@ -6,6 +6,7 @@ import { GEMINI_NANO_BANANA_3_MODEL, supportsExplicitImageSearch, MODEL_PRICING 
 import { useI18n } from './useI18n'
 import { isAbortError } from '../abort'
 import { geminiCostBreakdown, formatGeminiCost } from '../geminiCost'
+import { usesNativeBackground, interactionImageFormat, transparencyDiagnostics } from '../geminiImageTools'
 
 function requestSettings(config: GenerationConfig, route: string): string[] {
   return ['Request route: ' + route,
@@ -76,8 +77,8 @@ export function useGemini() {
   // Use the same explicit Interactions API search route verified in Colab.
   // No fallback retry: each request may incur charges.
   function usesInteractions(config: GenerationConfig) {
-    return supportsExplicitImageSearch(config.model) &&
-      (config.googleSearch || config.googleImageSearch)
+    return usesNativeBackground(config) || (supportsExplicitImageSearch(config.model) &&
+      (config.googleSearch || config.googleImageSearch))
   }
 
   async function generateWithSearch(
@@ -101,12 +102,8 @@ export function useGemini() {
           { type: 'text', text: prompt },
           ...images.map(img => ({ type: 'image', mime_type: img.mimeType, data: img.base64 })),
         ],
-        tools: [{ type: 'google_search', search_types: searchTypes }],
-        response_format: {
-          type: 'image',
-          aspect_ratio: config.aspectRatio ?? '1:1',
-          image_size: config.imageSize ?? '1K',
-        },
+        ...(searchTypes.length ? { tools: [{ type: 'google_search', search_types: searchTypes }] } : {}),
+        response_format: interactionImageFormat(config),
         ...(config.thinkingLevel ? { generation_config: { thinking_level: config.thinkingLevel.toLowerCase() } } : {}),
         store: false,
       }),
@@ -120,11 +117,13 @@ export function useGemini() {
     let imageBase64 = ''
     let imageMimeType = ''
     const outputText: string[] = []
+    let returnedImageCount = 0
     const steps = Array.isArray(result.steps) ? result.steps : []
     for (const step of steps) {
       if (step.type !== 'model_output') continue
       for (const block of step.content ?? []) {
         if (block.type === 'image' && block.data) {
+          returnedImageCount++
           imageBase64 = block.data
           imageMimeType = block.mime_type ?? 'image/png'
         } else if (block.type === 'text' && block.text) {
@@ -152,6 +151,11 @@ export function useGemini() {
       }
     }
     if (!imageBase64) throw new Error(t('noImageGenerated') + '\n' + diagnostics.join('\n'))
+    if (usesNativeBackground(config)) {
+      diagnostics.push('Requested background: ' + config.imageBackground, 'Returned image blocks: ' + returnedImageCount)
+      if (returnedImageCount > 1) diagnostics.push('Multiple image outputs: this single-image UI retains only the last output. Layer decomposition is not supported yet.')
+      if (config.imageBackground === 'transparent') diagnostics.push(...await transparencyDiagnostics(imageBase64, imageMimeType))
+    }
     let usage: UsageInfo | undefined
     const u = result.usage
     if (u) {
