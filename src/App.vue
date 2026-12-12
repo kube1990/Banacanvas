@@ -104,16 +104,16 @@ function openRegionEditor() {
     regionSource.value = { base64: resultImage.value, mimeType: resultMimeType.value }
   }
 }
-async function applyRegionEdit(payload: { annotated: string; instruction: string; width: number; height: number }) {
+async function applyRegionEdit(payload: { annotated: string; instruction: string; width: number; height: number; references: InputImage[] }) {
   const source = regionSource.value
   if (!source || loading.value || !canRegionEdit.value) return
   if (!apiKeyStore.hasGeminiKey) { regionSource.value = null; showApiKeyDialog.value = true; return }
   regionBefore.value = source
   regionSource.value = null
   await generate({
-    prompt: 'Image 1 is the original photograph and the only edit target. Image 2 is an annotated copy: translucent magenta marks show the region to change. Do not reproduce the marks. Edit only the marked area. Keep the composition, geometry, identity, lighting, colors and all unmarked details of image 1 unchanged. Return one clean full image. User instruction: ' + payload.instruction,
+    prompt: 'Image 1 is the original photograph and the only edit target. Image 2 is an annotated copy: translucent magenta marks show the region to change. Do not reproduce the marks. Edit only the marked area. Keep the composition, geometry, identity, lighting, colors and all unmarked details of image 1 unchanged. Return one clean full image. ' + (payload.references.length ? 'Images 3 and later are technical references only. Match the relevant part shown in them inside the marked region; do not copy their backgrounds, people, or other details. ' : '') + 'User instruction: ' + payload.instruction,
     config: { ...config.value, provider: 'gemini', model: GEMINI_NANO_BANANA_3_MODEL, aspectRatio: closestAspectRatio(payload.width, payload.height, getAspectRatios(GEMINI_NANO_BANANA_3_MODEL)), batchSize: 1 },
-    inputImages: [{ ...source, id: crypto.randomUUID() }, { base64: payload.annotated, mimeType: 'image/png', id: crypto.randomUUID() }],
+    inputImages: [{ ...source, id: crypto.randomUUID() }, { base64: payload.annotated, mimeType: 'image/png', id: crypto.randomUUID() }, ...payload.references.slice(0, 12)],
   })
 }
 

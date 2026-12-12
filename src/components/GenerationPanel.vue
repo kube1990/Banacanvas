@@ -12,6 +12,7 @@ import type { ModelOption, InputImage, Provider } from '../types'
 import { useI18n } from '../composables/useI18n'
 import type { MessageKey } from '../i18n/messages'
 import GroupedModelSelector from './GroupedModelSelector.vue'
+import ReferenceUrlImport from './ReferenceUrlImport.vue'
 
 const { t } = useI18n()
 
@@ -95,6 +96,13 @@ function readFileAsDataUrl(file: File) {
     reader.onerror = () => resolve(null)
     reader.readAsDataURL(file)
   })
+}
+
+function addImportedImage(image: InputImage) {
+  if (props.loading || inputImages.value.length >= maxImages.value) return
+  const first = inputImages.value.length === 0
+  inputImages.value = [...inputImages.value, image]
+  if (first) emit('firstImageAdded', image.id)
 }
 
 function addFiles(files: Iterable<File>) {
@@ -410,6 +418,7 @@ function onThumbDragEnd() {
         </p>
       </div>
       <input ref="fileInput" type="file" accept="image/*" multiple class="hidden" @change="handleFileSelect" />
+      <ReferenceUrlImport v-if="canAddMore" :disabled="loading" @add="addImportedImage" />
     </div>
 
     <!-- Generate + Cancel buttons -->

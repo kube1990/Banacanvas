@@ -154,7 +154,7 @@ async function closePicker(count?: number) {
       <template v-if="spec.totalCost != null && modelId">
         <span aria-hidden="true">·</span>
         <span data-spec-cost :title="costHint">
-          {{ t('estCostTotal') }} ~${{ formatCost(spec.totalCost, modelId) }}
+          {{ props.provider === 'gemini' ? 'Image output only' : t('estCostTotal') }} ~${{ formatCost(spec.totalCost, modelId) }}
           <span v-if="costCount > 1 && spec.unitCost != null" class="text-gray-400 dark:text-gray-500">
             ({{ costCount }} × ~${{ formatCost(spec.unitCost, modelId) }})
           </span>
