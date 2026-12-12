@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { Popover, PopoverButton, PopoverPanel } from '@headlessui/vue'
-import { supportsExplicitImageSearch, MINIMAX_H3_IMAGE_MODEL, getAspectRatios, getImageSizes, getResolution, getUnsupportedImageSizes, getThinkingLevels, supportsGoogleSearch, supportsImageConfiguration, supportsImageQuality, supportsSeedParameter, isMaiImageModel, isMaiImage27Model, isGptImageModel, getImageQualities, resolveImageQuality, supportsMaiTransparentBackground, MODEL_PRICING } from '../config/models'
+import { GEMINI_NANO_BANANA_3_MODEL, supportsExplicitImageSearch, MINIMAX_H3_IMAGE_MODEL, getAspectRatios, getImageSizes, getResolution, getUnsupportedImageSizes, getThinkingLevels, supportsGoogleSearch, supportsImageConfiguration, supportsImageQuality, supportsSeedParameter, isMaiImageModel, isMaiImage27Model, isGptImageModel, getImageQualities, resolveImageQuality, supportsMaiTransparentBackground, MODEL_PRICING } from '../config/models'
 import { estimateConfigCost, formatCost, isImageSizeConfigurable } from '../generationSpec'
 import type { GenerationConfig, DownloadFormat, ImageQuality, Provider } from '../types'
 import type { MessageKey } from '../i18n/messages'
@@ -28,12 +28,13 @@ const qualityLabelKeys: Record<ImageQuality, MessageKey> = {
   auto: 'qualityAuto', low: 'qualityLow', medium: 'qualityMedium', high: 'qualityHigh', xhigh: 'qualityXhigh', max: 'qualityMax',
 }
 // MAI has no "auto" background: anything but transparent is sent as the default opaque output.
-const backgroundOptions = computed(() => isGptImageModel(props.modelId)
+const supportsNativeBackground = computed(() => props.provider === 'gemini' && props.modelId === GEMINI_NANO_BANANA_3_MODEL)
+const backgroundOptions = computed(() => supportsNativeBackground.value || isGptImageModel(props.modelId)
   ? (['auto', 'opaque', 'transparent'] as const)
   : supportsMaiTransparentBackground(props.modelId, props.provider) ? (['opaque', 'transparent'] as const) : [])
 const selectedBackground = computed(() => {
   const background = config.value.imageBackground ?? 'auto'
-  return isGptImageModel(props.modelId) || background === 'transparent' ? background : 'opaque'
+  return supportsNativeBackground.value || isGptImageModel(props.modelId) || background === 'transparent' ? background : 'opaque'
 })
 const unsupportedSizes = computed(() => getUnsupportedImageSizes(props.provider))
 function isSizeDisabled(size: string) {
@@ -204,6 +205,15 @@ const referenceSizeEstimate = computed(() => props.provider === 'openrouter' || 
           {{ t(background === 'auto' ? 'qualityAuto' : background === 'opaque' ? 'backgroundOpaque' : 'backgroundTransparent') }}
         </button>
       </div>
+    </div>
+
+    <!-- Native object segmentation is a prompt-driven transparent image request. -->
+    <div v-if="supportsNativeBackground" class="rounded-lg border border-gray-300 dark:border-gray-700 p-3 space-y-2">
+      <div class="text-sm font-medium">Image Tools · Object Segmentation (experimental)</div>
+      <p class="text-xs text-gray-500 dark:text-gray-400">Select a reference photo, then describe one object to extract onto a transparent background. The model may regenerate details; this is not a pixel-exact mask.</p>
+      <button type="button" class="rounded-md bg-violet-600 px-3 py-2 text-xs font-medium text-white cursor-pointer" @click="config = { ...config, imageBackground: 'transparent', googleSearch: false, googleImageSearch: false, batchSize: 1, thinkingLevel: 'MEDIUM' }; downloadFormat = 'png'">Prepare segmentation</button>
+      <p class="text-xs text-gray-500 dark:text-gray-400">Preset only; no request is sent until Generate. Example: Extract only the object, preserving its canvas position, scale and visible detail. Remove everything else.</p>
+      <p v-if="config.imageBackground === 'transparent'" class="text-xs text-gray-500 dark:text-gray-400">Native PNG requested. Use Download original to preserve alpha and source bytes. Auto restores the existing generation route.</p>
     </div>
 
     <!-- Seed (supported image models) -->
