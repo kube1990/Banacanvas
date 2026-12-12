@@ -1,10 +1,11 @@
 import JSZip from 'jszip'
+import { validateStrokes, type MaskStroke } from './localMasks'
 
 export interface ProjectSettings {
   x:number; y:number; width:number; heightStretch:number; rotation:number; opacity:number; cutoff:number; crop:boolean
 }
 export interface WorkspaceProject {
-  version:1; savedAt:number; base:Blob|null; overlay:Blob|null; settings:ProjectSettings
+  version:1; savedAt:number; base:Blob|null; overlay:Blob|null; settings:ProjectSettings; overlayMask?:MaskStroke[]; baseMask?:MaskStroke[]
 }
 const MAX_IMAGE = 40*1024*1024
 const DB = 'banacanvas-workspace'
@@ -26,7 +27,7 @@ function validImage(blob:Blob|null) {
 function validateProject(p:WorkspaceProject) {
   if (p.version!==1 || !Number.isFinite(p.savedAt) || (!p.base && !p.overlay)) throw new Error('Invalid or empty project')
   validImage(p.base); validImage(p.overlay); validateSettings(p.settings)
-  return p
+  return {...p,overlayMask:validateStrokes(p.overlayMask),baseMask:validateStrokes(p.baseMask)}
 }
 function open():Promise<IDBDatabase> {
   return new Promise((resolve,reject)=>{
@@ -58,18 +59,18 @@ export async function readLastProject():Promise<WorkspaceProject|null> {
 export async function exportProject(p:WorkspaceProject):Promise<Blob> {
   validateProject(p)
   const zip=new JSZip()
-  zip.file('project.json',JSON.stringify({version:p.version,savedAt:p.savedAt,settings:p.settings,base:p.base?.type??null,overlay:p.overlay?.type??null}))
+  zip.file('project.json',JSON.stringify({version:p.version,savedAt:p.savedAt,settings:p.settings,base:p.base?.type??null,overlay:p.overlay?.type??null,overlayMask:p.overlayMask??[],baseMask:p.baseMask??[]}))
   if(p.base) zip.file('base.image',await p.base.arrayBuffer())
   if(p.overlay) zip.file('overlay.image',await p.overlay.arrayBuffer())
   return zip.generateAsync({type:'blob',compression:'STORE'})
 }
 export async function importProject(file:Blob):Promise<WorkspaceProject> {
-  if(file.size>2*MAX_IMAGE+1024*1024) throw new Error('Project exceeds size limit')
+  if(file.size>2*MAX_IMAGE+16*1024*1024) throw new Error('Project exceeds size limit')
   const zip=await JSZip.loadAsync(await file.arrayBuffer())
   const entry=zip.file('project.json')
   if(!entry) throw new Error('Not a BananaCanvas project')
   const raw=await entry.async('string')
-  if(raw.length>10000) throw new Error('Invalid project manifest')
+  if(raw.length>16*1024*1024) throw new Error('Invalid project manifest')
   const m=JSON.parse(raw)
   if(m.version!==1) throw new Error('Unsupported project version')
   async function image(key:'base'|'overlay'):Promise<Blob|null> {
@@ -83,7 +84,7 @@ export async function importProject(file:Blob):Promise<WorkspaceProject> {
     validImage(blob)
     return blob
   }
-  return validateProject({version:1,savedAt:m.savedAt,settings:validateSettings(m.settings),base:await image('base'),overlay:await image('overlay')})
+  return validateProject({version:1,savedAt:m.savedAt,settings:validateSettings(m.settings),base:await image('base'),overlay:await image('overlay'),overlayMask:validateStrokes(m.overlayMask),baseMask:validateStrokes(m.baseMask)})
 }
 export function downloadWorkspaceFile(blob:Blob,name:string) {
   const url=URL.createObjectURL(blob)
