@@ -44,58 +44,73 @@ const FORMAT_MIME: Record<string, string> = {
   webp: 'image/webp',
 }
 
-function download() {
-  if (!props.imageBase64 || !props.imageMimeType) return
-  downloadImage(props.imageBase64, props.imageMimeType, props.imageIdentity)
+const downloadError = ref<string | null>(null)
+
+function saveBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  try {
+    document.body.appendChild(link)
+    link.click()
+  } finally {
+    link.remove()
+    // Mobile browsers may start reading the Blob asynchronously.
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
+  }
 }
 
-function downloadImage(base64: string, mimeType: string, identity?: ImageIdentity) {
-  if (!identity?.downloadName) return
-  const filename = identity.downloadName
-  const fmt = props.downloadFormat ?? 'png'
-  const targetMime = FORMAT_MIME[fmt]
-  const dataUrl = `data:${mimeType};base64,${base64}`
+function download() {
+  if (!props.imageBase64 || !props.imageMimeType) return
+  void downloadImage(props.imageBase64, props.imageMimeType, props.imageIdentity)
+}
 
-  // If already matches target format, download directly without re-encoding
-  if (mimeType === targetMime) {
-    const link = document.createElement('a')
-    link.href = dataUrl
-    link.download = `${filename}.${fmt}`
-    link.click()
-    return
-  }
+async function downloadImage(
+  base64: string,
+  mimeType: string,
+  identity?: ImageIdentity,
+  fmt: DownloadFormat | 'original' = props.downloadFormat ?? 'png',
+) {
+  downloadError.value = null
+  try {
+    const filename = identity?.downloadName ?? `banacanvas-image-${Date.now()}`
+    const binary = atob(base64)
+    const bytes = new Uint8Array(binary.length)
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+    const source = new Blob([bytes], { type: mimeType })
+    const extension = mimeType === 'image/jpeg' ? 'jpg'
+      : mimeType.split('/')[1]?.split(';')[0]?.replace(/[^a-zA-Z0-9]/g, '') || 'bin'
 
-  // Decode base64 to blob, then re-encode via canvas for format conversion
-  const binary = atob(base64)
-  const bytes = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
-  const srcBlob = new Blob([bytes], { type: mimeType })
+    if (fmt === 'original' || mimeType === FORMAT_MIME[fmt]) {
+      saveBlob(source, `${filename}.${extension}`)
+      return
+    }
 
-  createImageBitmap(srcBlob).then((bitmap) => {
+    const targetMime = FORMAT_MIME[fmt]
+    const bitmap = await createImageBitmap(source)
     const canvas = document.createElement('canvas')
-    canvas.width = bitmap.width
-    canvas.height = bitmap.height
-    const ctx = canvas.getContext('2d')!
-    ctx.drawImage(bitmap, 0, 0)
-    bitmap.close()
-
-    const quality = fmt === 'png' ? undefined : 0.95
-    canvas.toBlob(
-      (blob) => {
-        if (!blob) return
-        // Verify browser actually encoded the requested format
-        const actualFmt = blob.type === targetMime ? fmt : (blob.type.includes('png') ? 'png' : 'jpg')
-        const url = URL.createObjectURL(blob)
-        const link = document.createElement('a')
-        link.href = url
-        link.download = `${filename}.${actualFmt}`
-        link.click()
-        URL.revokeObjectURL(url)
-      },
-      targetMime,
-      quality,
-    )
-  })
+    try {
+      canvas.width = bitmap.width
+      canvas.height = bitmap.height
+      const ctx = canvas.getContext('2d')
+      if (!ctx) throw new Error('Canvas unavailable')
+      ctx.drawImage(bitmap, 0, 0)
+    } finally {
+      bitmap.close()
+    }
+    const blob = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob(
+        (encoded) => encoded ? resolve(encoded) : reject(new Error('Image encoding failed')),
+        targetMime,
+        fmt === 'png' ? undefined : 0.95,
+      )
+    })
+    if (blob.type !== targetMime) throw new Error('Requested format is not supported by this browser')
+    saveBlob(blob, `${filename}.${fmt}`)
+  } catch (error: unknown) {
+    downloadError.value = error instanceof Error ? error.message : String(error)
+  }
 }
 
 function openFullscreen(base64?: string, mimeType?: string, index?: number) {
@@ -342,6 +357,7 @@ const isBatchMode = () => (props.batchResults?.length ?? 0) > 0 || (props.batchP
 <template>
   <!-- Batch gallery mode -->
   <div v-if="isBatchMode()" class="flex flex-col gap-3">
+    <p v-if="downloadError" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ downloadError }}</p>
     <!-- Progress bar -->
     <div v-if="batchProgress && loading" class="flex flex-col gap-2">
       <div class="flex items-center justify-between text-sm text-gray-600 dark:text-gray-400">
@@ -369,6 +385,11 @@ const isBatchMode = () => (props.batchResults?.length ?? 0) > 0 || (props.batchP
             decoding="async"
             @click="openFullscreen(item.imageBase64, item.imageMimeType, index)"
           />
+          <div class="flex flex-wrap gap-1 p-2 text-xs">
+            <button type="button" class="rounded border border-gray-400 px-2 py-1 cursor-pointer" @click="downloadImage(item.imageBase64!, item.imageMimeType!, item.identity, 'original')">Original / stored</button>
+            <button type="button" class="rounded border border-gray-400 px-2 py-1 cursor-pointer" @click="downloadImage(item.imageBase64!, item.imageMimeType!, item.identity, 'png')">PNG</button>
+            <button type="button" class="rounded border border-gray-400 px-2 py-1 cursor-pointer" @click="downloadImage(item.imageBase64!, item.imageMimeType!, item.identity, 'webp')">WebP</button>
+          </div>
           <div class="absolute top-1 right-1 flex gap-1 opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 transition-opacity">
             <button
               @click="emit('addReference', item.imageBase64!, item.imageMimeType!)"
@@ -483,6 +504,13 @@ const isBatchMode = () => (props.batchResults?.length ?? 0) > 0 || (props.batchP
 
   <!-- Image display -->
   <div v-else-if="imageBase64" class="flex flex-col gap-3">
+    <div v-if="imageMimeType" class="flex flex-wrap gap-2 items-center">
+      <button type="button" class="rounded-lg bg-violet-600 px-3 py-2 text-sm font-medium text-white cursor-pointer" @click="downloadImage(imageBase64, imageMimeType, imageIdentity, 'original')">Download original / stored file</button>
+      <button type="button" class="rounded-lg border border-gray-400 px-3 py-2 text-sm cursor-pointer" @click="downloadImage(imageBase64, imageMimeType, imageIdentity, 'png')">PNG</button>
+      <button type="button" class="rounded-lg border border-gray-400 px-3 py-2 text-sm cursor-pointer" @click="downloadImage(imageBase64, imageMimeType, imageIdentity, 'webp')">WebP</button>
+      <p class="w-full text-xs text-gray-500 dark:text-gray-400">Original / stored: no conversion. Older history may contain compressed WebP only.</p>
+    </div>
+    <p v-if="downloadError" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ downloadError }}</p>
     <div class="relative group">
       <img
         :src="imageUrl()"
