@@ -10,6 +10,9 @@ const history=shallowRef<MaskStroke[]>([...props.strokes]), redoStack=shallowRef
 const mode=ref<'paint'|'restore'|'pan'>('paint')
 const size=ref(4),hardness=ref(100),zoom=ref(100),maskOnly=ref(false)
 const error=ref('')
+const viewport=ref<{width:number;height:number;top:number;left:number}|null>(null)
+function syncViewport(){const v=window.visualViewport;viewport.value=v?{width:v.width,height:v.height,top:v.offsetTop,left:v.offsetLeft}:null}
+const dialogStyle=computed(()=>{const v=viewport.value;return v?{top:v.top+'px',left:v.left+'px',width:v.width+'px',height:v.height+'px',right:'auto',bottom:'auto'}:{height:'100dvh'}})
 const aspect=props.image.naturalWidth/props.image.naturalHeight
 const scale=Math.min(1,1400/Math.max(props.image.naturalWidth,props.image.naturalHeight))
 const w=Math.max(1,Math.round(props.image.naturalWidth*scale)),h=Math.max(1,Math.round(props.image.naturalHeight*scale))
@@ -91,8 +94,11 @@ function end(e:PointerEvent){
 function done(){if(pointer!==null&&draft.value){history.value=[...history.value,draft.value];draft.value=null;pointer=null;emit('change',[...history.value])}emit('close')}
 function fit(){zoom.value=100;scroll.value?.scrollTo(0,0)}
 watch(maskOnly,queueRender)
-onMounted(rebuild)
+onMounted(()=>{
+  syncViewport();window.visualViewport?.addEventListener('resize',syncViewport);window.visualViewport?.addEventListener('scroll',syncViewport);window.addEventListener('resize',syncViewport);rebuild()
+})
 onBeforeUnmount(()=>{
+  window.visualViewport?.removeEventListener('resize',syncViewport);window.visualViewport?.removeEventListener('scroll',syncViewport);window.removeEventListener('resize',syncViewport)
   if(frame)cancelAnimationFrame(frame)
   if(committed.value)committed.value.width=committed.value.height=0
   if(scratch)scratch.width=scratch.height=0
@@ -101,7 +107,7 @@ onBeforeUnmount(()=>{
 </script>
 <template>
   <Teleport to="body">
-    <div class="fixed inset-0 z-[1100] flex min-h-0 flex-col overflow-hidden bg-gray-950 text-white" style="height:100dvh" role="dialog" aria-modal="true" :aria-label="kind==='overlay'?'Overlay retouch':'AI edit mask'" @keydown.esc.stop="done">
+    <div class="fixed inset-0 z-[1100] flex min-h-0 flex-col overflow-hidden bg-gray-950 text-white" :style="dialogStyle" role="dialog" aria-modal="true" :aria-label="kind==='overlay'?'Overlay retouch':'AI edit mask'" @keydown.esc.stop="done">
       <header class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-gray-700 p-2" style="padding-top:max(8px,env(safe-area-inset-top))">
         <div><h3 class="font-semibold">{{ kind==='overlay'?'Overlay retouch':'Mark old equipment' }}</h3><p class="text-xs text-gray-400">{{ kind==='overlay'?'Erase / restore original overlay pixels':'Red marks areas for future AI editing' }}</p></div>
         <button type="button" class="min-h-11 rounded bg-violet-600 px-3 py-2 text-sm" @click="done">Done ×</button>
