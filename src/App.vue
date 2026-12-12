@@ -98,6 +98,7 @@ function applyAspectRatioSuggestion() {
 // Generation state
 const prompt = ref('')
 const showLocalLayers = ref(false)
+const openLocalAssetLibrary = ref(false)
 const localLayerSource = computed(() => resultImage.value && resultMimeType.value === 'image/png'
   ? { base64: resultImage.value, mimeType: resultMimeType.value } : null)
 const regionSource = ref<{ base64: string; mimeType: string } | null>(null)
@@ -493,7 +494,8 @@ function handleHistorySelect(entry: HistoryEntry) {
               </button>
             </div>
             <button v-if="canRegionEdit && resultImage && !loading && !errorMessage && !batchResults.length" type="button" class="mb-3 w-full rounded-lg bg-violet-600 px-4 py-2 font-medium text-white hover:bg-violet-700" @click="openRegionEditor">Edit Region</button>
-            <button type="button" :disabled="loading" class="mb-3 w-full rounded-lg border border-violet-500 px-4 py-2 font-medium text-violet-600 dark:text-violet-300 disabled:opacity-40" @click="showLocalLayers = true">Local Layer Editor · free</button>
+            <button type="button" :disabled="loading" class="mb-3 w-full rounded-lg border border-violet-500 px-4 py-2 font-medium text-violet-600 dark:text-violet-300 disabled:opacity-40" @click="openLocalAssetLibrary = false; showLocalLayers = true">Local Layer Editor · free</button>
+            <button v-if="resultImage && resultMimeType === 'image/png' && !loading" type="button" class="mb-3 w-full rounded-lg border border-violet-500 px-4 py-2 text-sm font-medium text-violet-600 dark:text-violet-300" @click="openLocalAssetLibrary = true; showLocalLayers = true">Save result to Asset Library</button>
             <ImageDisplay
               :image-base64="resultImage"
               :image-identity="resultIdentity"
@@ -592,7 +594,7 @@ function handleHistorySelect(entry: HistoryEntry) {
       <a href="https://headlessui.com/" target="_blank" rel="noopener noreferrer" class="text-violet-500 hover:text-violet-600 dark:text-violet-400 dark:hover:text-violet-300">Headless UI</a>
     </footer>
 
-    <LocalLayerEditor v-if="showLocalLayers" :source="localLayerSource" :references="inputImages" :can-add-reference="inputImages.length < maxReferenceImages" @close="showLocalLayers = false" @add-reference="addResultToReferences" />
+    <LocalLayerEditor v-if="showLocalLayers" :open-library="openLocalAssetLibrary" :source="localLayerSource" :references="inputImages" :can-add-reference="inputImages.length < maxReferenceImages" @close="showLocalLayers = false" @add-reference="addResultToReferences" />
     <RegionEditor v-if="regionSource" :source="regionSource" @close="regionSource = null" @apply="applyRegionEdit" />
 
     <!-- API Key Dialog -->
