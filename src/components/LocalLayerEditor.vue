@@ -3,8 +3,9 @@ import { ref, shallowRef, computed, watch, onMounted, onBeforeUnmount, nextTick 
 import type { InputImage } from '../types'
 import { cleanAlpha, alphaBounds } from '../localImageLayers'
 import LocalFullscreenPreview from './LocalFullscreenPreview.vue'
+import AssetLibraryPanel from './AssetLibraryPanel.vue'
 
-const props = defineProps<{ source?: { base64: string; mimeType: string } | null; references: InputImage[]; canAddReference: boolean }>()
+const props = defineProps<{ source?: { base64: string; mimeType: string } | null; references: InputImage[]; canAddReference: boolean; openLibrary?: boolean }>()
 const emit = defineEmits<{ (e: 'close'): void; (e: 'addReference', base64: string, mimeType: string): void }>()
 const base = shallowRef<HTMLImageElement | null>(null)
 const originalLayer = shallowRef<HTMLImageElement | null>(null)
@@ -13,6 +14,20 @@ const preview = ref<HTMLCanvasElement | null>(null)
 const stage = ref<HTMLDivElement | null>(null)
 const zoom = ref(100)
 const showHandles = ref(true)
+const libraryOpen = ref(Boolean(props.openLibrary))
+const librarySection = ref<HTMLElement | null>(null)
+async function toggleLibrary() {
+  libraryOpen.value = !libraryOpen.value
+  if (libraryOpen.value) { await nextTick(); librarySection.value?.scrollIntoView({block:'nearest'}) }
+}
+async function useLibraryAsset(kind: 'base' | 'layer', blob: Blob) {
+  const url = URL.createObjectURL(blob)
+  try { await load(kind,url) } finally { URL.revokeObjectURL(url) }
+}
+function getLibraryLayer(): Promise<Blob> {
+  if (!layer.value || busy.value) return Promise.reject(new Error('No available layer'))
+  return canvasBlob(layer.value)
+}
 const fullscreenOpen = ref(false)
 const fullscreenButton = ref<HTMLButtonElement | null>(null)
 async function closeFullscreen() {
@@ -225,6 +240,10 @@ onBeforeUnmount(() => { disposed = true; if (layer.value) layer.value.width = la
           <div><h2 class="font-semibold">Local Layer Editor · experimental</h2><p class="text-xs text-gray-500">Browser only · no API requests · originals unchanged</p></div>
           <button type="button" class="rounded border px-3 py-2" @click="emit('close')">Close</button>
         </header>
+        <div ref="librarySection" class="mb-3">
+          <button type="button" class="w-full rounded-lg border border-violet-500 px-3 py-2 text-sm font-medium text-violet-600 dark:text-violet-300" :aria-expanded="libraryOpen" @click="toggleLibrary">{{ libraryOpen ? 'Hide Asset Library' : 'Open Asset Library' }}</button>
+          <AssetLibraryPanel v-if="libraryOpen" class="mt-2" :can-save-layer="Boolean(layer) && !busy" :get-layer="getLibraryLayer" :can-add-reference="canAddReference" @use="useLibraryAsset" @reference="(data,mime) => emit('addReference',data,mime)" />
+        </div>
         <div class="grid min-w-0 gap-3 lg:grid-cols-2">
           <div class="order-2 min-w-0 space-y-3 lg:order-1">
             <label class="block text-sm">Base photo <input type="file" accept="image/*" class="mt-1 block w-full text-xs" @change="chooseFile('base', $event)" /></label>
@@ -284,6 +303,7 @@ onBeforeUnmount(() => { disposed = true; if (layer.value) layer.value.width = la
             </div>
             <p v-if="error" role="alert" class="text-sm text-red-500">{{ error }}</p>
             <div class="flex flex-wrap gap-2">
+              <button type="button" :disabled="!layer || busy" class="rounded border border-violet-500 px-3 py-2 text-sm disabled:opacity-40" @click="libraryOpen = true; nextTick(() => librarySection?.scrollIntoView({block:'start'}))">Save to Asset Library</button>
               <button type="button" :disabled="!layer || busy" class="rounded bg-violet-600 px-3 py-2 text-sm text-white disabled:opacity-40" @click="exportImage('layer')">Download cleaned layer PNG</button>
               <button type="button" :disabled="!base || !layer || busy" class="rounded bg-violet-600 px-3 py-2 text-sm text-white disabled:opacity-40" @click="exportImage('composite')">Download composite PNG</button>
               <button type="button" :disabled="!base || !layer || busy || !canAddReference" class="rounded border px-3 py-2 text-sm disabled:opacity-40" @click="exportImage('composite', true)">Add composite to references</button>
