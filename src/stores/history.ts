@@ -143,18 +143,18 @@ export const useHistoryStore = defineStore('history', () => {
 
   async function addEntry(entry: Omit<HistoryEntry, keyof ImageIdentity> & Partial<ImageIdentity>) {
     const database = await init()
-    const [main, inputs] = await Promise.all([
-      toWebP(entry.imageBase64, entry.imageMimeType),
-      Promise.all(getHistoryInputImages(entry).map((image) => toWebP(image.base64, image.mimeType))),
-    ])
+    // Preserve the generated output byte-for-byte. Older history records may
+    // already contain a transcoded WebP; do not attempt to recreate lost originals.
+    // Reference-image compression remains unchanged to limit storage growth.
+    const inputs = await Promise.all(getHistoryInputImages(entry).map((image) => toWebP(image.base64, image.mimeType)))
     const { inputImageBase64: _ib, inputImageMimeType: _im, ...rest } = entry
 
     const newEntry: HistoryEntry = {
       ...rest,
       id: entry.id ?? crypto.randomUUID(),
       timestamp: entry.timestamp ?? Date.now(),
-      imageBase64: main.base64,
-      imageMimeType: main.mimeType,
+      imageBase64: entry.imageBase64,
+      imageMimeType: entry.imageMimeType,
       inputImages: inputs,
     }
 
