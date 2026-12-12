@@ -9,6 +9,12 @@ const base = shallowRef<HTMLImageElement | null>(null)
 const originalLayer = shallowRef<HTMLImageElement | null>(null)
 const layer = shallowRef<HTMLCanvasElement | null>(null)
 const preview = ref<HTMLCanvasElement | null>(null)
+const stage = ref<HTMLDivElement | null>(null)
+const zoom = ref(100)
+const showHandles = ref(true)
+const previewAspect = computed(() => base.value ? base.value.naturalWidth / base.value.naturalHeight : layer.value ? layer.value.width / layer.value.height : 1)
+const overlayHeight = computed(() => layer.value ? width.value * previewAspect.value * layer.value.height / layer.value.width : 0)
+const activeGesture = shallowRef<{ id: number; mode: 'move' | 'scale' | 'rotate'; startX: number; startY: number; x: number; y: number; width: number; rotation: number; cx: number; cy: number; distance: number; angle: number; stageWidth: number; stageHeight: number } | null>(null)
 const cutoff = ref(8)
 const crop = ref(false)
 const x = ref(50), y = ref(50), width = ref(70), rotation = ref(0), opacity = ref(100)
@@ -107,6 +113,36 @@ function render() {
   if (!preview.value) return
   try { draw(preview.value, 1200) } catch (e) { fail(e) }
 }
+function clamp(value: number, min: number, max: number) { return Math.min(max, Math.max(min, value)) }
+function beginGesture(event: PointerEvent, mode: 'move' | 'scale' | 'rotate') {
+  if (busy.value || !base.value || !layer.value || !stage.value || activeGesture.value || event.button !== 0) return
+  const rect = stage.value.getBoundingClientRect()
+  if (!rect.width || !rect.height) return
+  const cx = rect.left + rect.width * x.value / 100
+  const cy = rect.top + rect.height * y.value / 100
+  const dx = event.clientX - cx, dy = event.clientY - cy
+  const target = event.currentTarget as HTMLElement
+  target.setPointerCapture(event.pointerId)
+  activeGesture.value = { id: event.pointerId, mode, startX: event.clientX, startY: event.clientY, x: x.value, y: y.value,
+    width: width.value, rotation: rotation.value, cx, cy, distance: Math.max(1, Math.hypot(dx,dy)), angle: Math.atan2(dy,dx),
+    stageWidth: rect.width, stageHeight: rect.height }
+}
+function moveGesture(event: PointerEvent) {
+  const g = activeGesture.value
+  if (!g || event.pointerId !== g.id) return
+  if (g.mode === 'move') {
+    x.value = clamp(g.x + (event.clientX-g.startX)/g.stageWidth*100, -50, 150)
+    y.value = clamp(g.y + (event.clientY-g.startY)/g.stageHeight*100, -50, 150)
+  } else if (g.mode === 'scale') {
+    width.value = clamp(g.width * Math.hypot(event.clientX-g.cx,event.clientY-g.cy)/g.distance, 1, 200)
+  } else {
+    const delta = (Math.atan2(event.clientY-g.cy,event.clientX-g.cx)-g.angle)*180/Math.PI
+    rotation.value = ((g.rotation+delta+540)%360)-180
+  }
+}
+function finishGesture(event: PointerEvent) {
+  if (activeGesture.value?.id === event.pointerId) activeGesture.value = null
+}
 function reset() { x.value = 50; y.value = 50; width.value = 70; rotation.value = 0; opacity.value = 100 }
 function canvasBlob(c: HTMLCanvasElement): Promise<Blob> {
   return new Promise((resolve, reject) => c.toBlob(b => b ? resolve(b) : reject(new Error('PNG export failed.')), 'image/png'))
@@ -150,14 +186,14 @@ onBeforeUnmount(() => { disposed = true; if (layer.value) layer.value.width = la
 
 <template>
   <Teleport to="body">
-    <div class="fixed inset-0 z-[70] overflow-y-auto bg-gray-950/90 p-2 sm:p-6" role="dialog" aria-modal="true" aria-label="Local Layer Editor" @keydown.esc="emit('close')">
-      <div class="mx-auto max-w-5xl rounded-xl bg-white p-3 text-gray-900 dark:bg-gray-900 dark:text-gray-100 sm:p-5">
+    <div class="fixed inset-0 z-[70] overflow-y-auto overflow-x-hidden bg-gray-950/90 p-2 sm:p-6" role="dialog" aria-modal="true" aria-label="Local Layer Editor" @keydown.esc="emit('close')">
+      <div class="mx-auto w-full min-w-0 max-w-5xl rounded-xl bg-white p-3 text-gray-900 dark:bg-gray-900 dark:text-gray-100 sm:p-5">
         <header class="mb-3 flex items-center justify-between gap-2">
           <div><h2 class="font-semibold">Local Layer Editor · experimental</h2><p class="text-xs text-gray-500">Browser only · no API requests · originals unchanged</p></div>
           <button type="button" class="rounded border px-3 py-2" @click="emit('close')">Close</button>
         </header>
-        <div class="grid gap-3 md:grid-cols-2">
-          <div class="min-w-0 space-y-3">
+        <div class="grid min-w-0 gap-3 lg:grid-cols-2">
+          <div class="order-2 min-w-0 space-y-3 lg:order-1">
             <label class="block text-sm">Base photo <input type="file" accept="image/*" class="mt-1 block w-full text-xs" @change="chooseFile('base', $event)" /></label>
             <select v-if="references.length" v-model="baseChoice" class="w-full rounded border bg-transparent p-2 text-sm" @change="chooseReference('base', baseChoice)">
               <option value="">Or choose base from references</option><option v-for="(r,i) in references" :key="r.id" :value="r.id">Reference {{ i+1 }}</option>
@@ -171,16 +207,41 @@ onBeforeUnmount(() => { disposed = true; if (layer.value) layer.value.width = la
             <p class="text-xs text-gray-500">{{ removed.toLocaleString() }} low-alpha pixels removed. 0 = no cleanup.</p>
             <label class="flex items-center gap-2 text-sm"><input v-model="crop" type="checkbox" :disabled="!layer || busy" /> Trim transparent border (changes alignment)</label>
             <div class="space-y-2" v-if="base && layer">
-              <label class="block text-sm">X position: {{ x }}%<input v-model.number="x" type="range" min="-50" max="150" step="0.1" class="block w-full accent-violet-600" /></label>
-              <label class="block text-sm">Y position: {{ y }}%<input v-model.number="y" type="range" min="-50" max="150" step="0.1" class="block w-full accent-violet-600" /></label>
-              <label class="block text-sm">Layer width: {{ width }}%<input v-model.number="width" type="range" min="1" max="200" step="0.1" class="block w-full accent-violet-600" /></label>
-              <label class="block text-sm">Rotation: {{ rotation }}°<input v-model.number="rotation" type="range" min="-180" max="180" step="0.5" class="block w-full accent-violet-600" /></label>
+              <label class="block text-sm">X position: {{ x.toFixed(1) }}%<input v-model.number="x" type="range" min="-50" max="150" step="0.1" class="block w-full accent-violet-600" /></label>
+              <label class="block text-sm">Y position: {{ y.toFixed(1) }}%<input v-model.number="y" type="range" min="-50" max="150" step="0.1" class="block w-full accent-violet-600" /></label>
+              <label class="block text-sm">Layer width: {{ width.toFixed(1) }}%<input v-model.number="width" type="range" min="1" max="200" step="0.1" class="block w-full accent-violet-600" /></label>
+              <label class="block text-sm">Rotation: {{ rotation.toFixed(1) }}°<input v-model.number="rotation" type="range" min="-180" max="180" step="0.5" class="block w-full accent-violet-600" /></label>
               <label class="block text-sm">Opacity: {{ opacity }}%<input v-model.number="opacity" type="range" min="0" max="100" class="block w-full accent-violet-600" /></label>
               <button type="button" class="rounded border px-3 py-2 text-sm" @click="reset">Reset placement</button>
             </div>
           </div>
-          <div class="min-w-0 space-y-3">
-            <canvas ref="preview" class="mx-auto max-h-[65vh] max-w-full rounded border" style="background-color:#e5e7eb;background-image:conic-gradient(#bfc3ca 25%,#e5e7eb 0 50%,#bfc3ca 0 75%,#e5e7eb 0);background-size:20px 20px" />
+          <div class="order-1 min-w-0 space-y-3 lg:order-2">
+            <div class="flex flex-wrap items-center gap-2 text-xs">
+              <button type="button" class="rounded border px-2 py-1" @click="zoom = 100">Fit</button>
+              <button type="button" class="rounded border px-2 py-1" @click="zoom = Math.max(100, zoom-25)">−</button>
+              <span>{{ zoom }}%</span>
+              <button type="button" class="rounded border px-2 py-1" @click="zoom = Math.min(400, zoom+25)">+</button>
+              <label class="flex items-center gap-1"><input v-model="showHandles" type="checkbox" /> Object move</label>
+            </div>
+            <p v-if="base && layer" class="text-xs text-gray-500">Drag inside the box to move. Drag a corner to resize proportionally. Drag the top circle to rotate. Hide Object move for a clean preview.</p>
+            <div class="relative w-full overflow-auto rounded border" style="max-height:70vh;overscroll-behavior:contain">
+              <div class="mx-auto" :style="{width: zoom+'%', maxWidth: zoom===100 ? 'min(100%, '+(65*previewAspect)+'vh)' : 'none'}">
+                <div ref="stage" class="relative w-full select-none" :style="{aspectRatio:String(previewAspect),backgroundColor:'#e5e7eb',backgroundImage:'conic-gradient(#bfc3ca 25%,#e5e7eb 0 50%,#bfc3ca 0 75%,#e5e7eb 0)',backgroundSize:'20px 20px'}"
+                  @pointermove="moveGesture" @pointerup="finishGesture" @pointercancel="finishGesture" @lostpointercapture="finishGesture">
+                  <canvas ref="preview" class="absolute inset-0 block h-full w-full" />
+                  <div v-if="base && layer && showHandles" class="absolute border-2 border-violet-400" :style="{left:x+'%',top:y+'%',width:width+'%',height:overlayHeight+'%',transform:'translate(-50%, -50%) rotate('+rotation+'deg)',touchAction:'none'}">
+                    <button type="button" aria-label="Move overlay" class="absolute inset-0 cursor-move bg-transparent" style="touch-action:none" @pointerdown.stop.prevent="beginGesture($event,'move')" />
+                    <button v-for="corner in ['tl','tr','bl','br']" :key="corner" type="button" :aria-label="'Resize overlay '+corner" class="absolute z-10 h-7 w-7 rounded-full cursor-nwse-resize" :style="{left:corner.endsWith('l')?'0%':'100%',top:corner.startsWith('t')?'0%':'100%',transform:'translate(-50%,-50%)',touchAction:'none'}" @pointerdown.stop.prevent="beginGesture($event,'scale')">
+                      <span class="mx-auto block h-3.5 w-3.5 rounded-full border-2 border-violet-600 bg-white shadow" />
+                    </button>
+                    <div class="pointer-events-none absolute left-1/2 h-6 w-px -translate-x-1/2 bg-violet-400" style="bottom:100%" />
+                    <button type="button" aria-label="Rotate overlay" class="absolute left-1/2 z-10 h-8 w-8 -translate-x-1/2 rounded-full cursor-grab" style="bottom:calc(100% + 8px);touch-action:none" @pointerdown.stop.prevent="beginGesture($event,'rotate')">
+                      <span class="mx-auto flex h-5 w-5 items-center justify-center rounded-full border-2 border-violet-600 bg-white text-xs text-violet-700 shadow">↻</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
             <p v-if="error" role="alert" class="text-sm text-red-500">{{ error }}</p>
             <div class="flex flex-wrap gap-2">
               <button type="button" :disabled="!layer || busy" class="rounded bg-violet-600 px-3 py-2 text-sm text-white disabled:opacity-40" @click="exportImage('layer')">Download cleaned layer PNG</button>
