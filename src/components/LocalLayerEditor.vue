@@ -2,6 +2,7 @@
 import { ref, shallowRef, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import type { InputImage } from '../types'
 import { cleanAlpha, alphaBounds } from '../localImageLayers'
+import LocalFullscreenPreview from './LocalFullscreenPreview.vue'
 
 const props = defineProps<{ source?: { base64: string; mimeType: string } | null; references: InputImage[]; canAddReference: boolean }>()
 const emit = defineEmits<{ (e: 'close'): void; (e: 'addReference', base64: string, mimeType: string): void }>()
@@ -12,6 +13,13 @@ const preview = ref<HTMLCanvasElement | null>(null)
 const stage = ref<HTMLDivElement | null>(null)
 const zoom = ref(100)
 const showHandles = ref(true)
+const fullscreenOpen = ref(false)
+const fullscreenButton = ref<HTMLButtonElement | null>(null)
+async function closeFullscreen() {
+  fullscreenOpen.value = false
+  await nextTick()
+  fullscreenButton.value?.focus({ preventScroll: true })
+}
 const previewAspect = computed(() => base.value ? base.value.naturalWidth / base.value.naturalHeight : layer.value ? layer.value.width / layer.value.height : 1)
 const overlayHeight = computed(() => layer.value ? width.value * previewAspect.value * layer.value.height / layer.value.width : 0)
 const activeGesture = shallowRef<{ id: number; mode: 'move' | 'scale' | 'rotate'; startX: number; startY: number; x: number; y: number; width: number; rotation: number; cx: number; cy: number; distance: number; angle: number; stageWidth: number; stageHeight: number } | null>(null)
@@ -89,7 +97,7 @@ function rebuildLayer() {
     render()
   } catch (e) { fail(e) }
 }
-function draw(c: HTMLCanvasElement, maxSize?: number) {
+function draw(c: HTMLCanvasElement, maxSize?: number, includeLayer = true) {
   const b = base.value, l = layer.value
   const w = b?.naturalWidth ?? l?.width ?? 1, h = b?.naturalHeight ?? l?.height ?? 1
   const scale = maxSize ? Math.min(1, maxSize / Math.max(w, h)) : 1
@@ -98,7 +106,7 @@ function draw(c: HTMLCanvasElement, maxSize?: number) {
   if (!ctx) throw new Error('Canvas unavailable.')
   ctx.imageSmoothingQuality = 'high'
   if (b) ctx.drawImage(b, 0, 0, c.width, c.height)
-  if (l) {
+  if (l && includeLayer) {
     if (!b) { ctx.drawImage(l, 0, 0, c.width, c.height); return }
     const dw = c.width * width.value / 100, dh = dw * l.height / l.width
     ctx.save()
@@ -109,6 +117,7 @@ function draw(c: HTMLCanvasElement, maxSize?: number) {
     ctx.restore()
   }
 }
+function drawFullscreen(c: HTMLCanvasElement, before: boolean) { draw(c, undefined, !before) }
 function render() {
   if (!preview.value) return
   try { draw(preview.value, 1200) } catch (e) { fail(e) }
@@ -186,7 +195,7 @@ onBeforeUnmount(() => { disposed = true; if (layer.value) layer.value.width = la
 
 <template>
   <Teleport to="body">
-    <div class="fixed inset-0 z-[70] overflow-y-auto overflow-x-hidden bg-gray-950/90 p-2 sm:p-6" role="dialog" aria-modal="true" aria-label="Local Layer Editor" @keydown.esc="emit('close')">
+    <div class="fixed inset-0 z-[70] overflow-y-auto overflow-x-hidden bg-gray-950/90 p-2 sm:p-6" role="dialog" aria-modal="true" aria-label="Local Layer Editor" @keydown.esc="fullscreenOpen ? closeFullscreen() : emit('close')">
       <div class="mx-auto w-full min-w-0 max-w-5xl rounded-xl bg-white p-3 text-gray-900 dark:bg-gray-900 dark:text-gray-100 sm:p-5">
         <header class="mb-3 flex items-center justify-between gap-2">
           <div><h2 class="font-semibold">Local Layer Editor · experimental</h2><p class="text-xs text-gray-500">Browser only · no API requests · originals unchanged</p></div>
@@ -222,6 +231,7 @@ onBeforeUnmount(() => { disposed = true; if (layer.value) layer.value.width = la
               <span>{{ zoom }}%</span>
               <button type="button" class="rounded border px-2 py-1" @click="zoom = Math.min(400, zoom+25)">+</button>
               <label class="flex items-center gap-1"><input v-model="showHandles" type="checkbox" /> Object move</label>
+              <button ref="fullscreenButton" type="button" :disabled="(!base && !layer) || busy" class="rounded bg-violet-600 px-3 py-2 text-white disabled:opacity-40" @click="fullscreenOpen = true">⛶ Preview Fullscreen</button>
             </div>
             <p v-if="base && layer" class="text-xs text-gray-500">Drag inside the box to move. Drag a corner to resize proportionally. Drag the top circle to rotate. Hide Object move for a clean preview.</p>
             <div class="relative w-full overflow-auto rounded border" style="max-height:70vh;overscroll-behavior:contain">
@@ -253,5 +263,6 @@ onBeforeUnmount(() => { disposed = true; if (layer.value) layer.value.width = la
         </div>
       </div>
     </div>
+    <LocalFullscreenPreview v-if="fullscreenOpen" :aspect="previewAspect" :can-compare="Boolean(base && layer)" :draw="drawFullscreen" @close="closeFullscreen" />
   </Teleport>
 </template>
