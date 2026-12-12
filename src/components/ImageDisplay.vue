@@ -516,6 +516,7 @@ const isBatchMode = () => (props.batchResults?.length ?? 0) > 0 || (props.batchP
         :src="imageUrl()"
         alt="Generated image"
         class="w-full rounded-xl shadow-lg cursor-pointer"
+        :style="imageMimeType === 'image/png' ? { backgroundColor: '#e5e7eb', backgroundImage: 'conic-gradient(#c4c7cc 25%, #e5e7eb 0 50%, #c4c7cc 0 75%, #e5e7eb 0)', backgroundSize: '20px 20px' } : undefined"
         decoding="async"
         @click="openFullscreen(imageBase64, imageMimeType)"
       />
