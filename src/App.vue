@@ -100,12 +100,35 @@ function applyAspectRatioSuggestion() {
 const prompt = ref('')
 const showLocalLayers = ref(false)
 const openLocalAssetLibrary = ref(false)
-const localLayerSource = computed(() => resultImage.value && resultMimeType.value === 'image/png'
-  ? { base64: resultImage.value, mimeType: resultMimeType.value } : null)
+const referenceToolsSource = ref<InputImage | null>(null)
+const localLayerReference = ref<{base64:string;mimeType:string}|null>(null)
+const localLayerSource = computed(() => localLayerReference.value ?? (resultImage.value && resultMimeType.value === 'image/png'
+  ? { base64: resultImage.value, mimeType: resultMimeType.value } : null))
 const regionSource = ref<{ base64: string; mimeType: string } | null>(null)
 const extractSource = ref<{base64:string;mimeType:string}|null>(null)
 const regionBefore = ref<{ base64: string; mimeType: string } | null>(null)
 const canRegionEdit = computed(() => selectedProvider.value === 'gemini' && selectedModel.value.id === GEMINI_NANO_BANANA_3_MODEL)
+function openReferenceTools(image: InputImage) {
+  if (loading.value || referenceImagesBusy.value || regionSource.value || extractSource.value || showLocalLayers.value) return
+  referenceToolsSource.value = image
+}
+function useReferenceTool(tool: 'extract' | 'edit' | 'layers') {
+  const image = referenceToolsSource.value
+  if (!image || loading.value || referenceImagesBusy.value || (tool === 'edit' && !canRegionEdit.value)) return
+  const source = {base64:image.base64,mimeType:image.mimeType}
+  referenceToolsSource.value = null
+  if (tool === 'extract') extractSource.value = source
+  else if (tool === 'edit') regionSource.value = source
+  else {
+    localLayerReference.value = source
+    openLocalAssetLibrary.value = false
+    showLocalLayers.value = true
+  }
+}
+function closeLocalLayers() {
+  showLocalLayers.value = false
+  localLayerReference.value = null
+}
 function openRegionEditor() {
   if (!loading.value && canRegionEdit.value && resultImage.value && resultMimeType.value) {
     regionSource.value = { base64: resultImage.value, mimeType: resultMimeType.value }
@@ -132,7 +155,7 @@ const { resizeAsPng, request: resizeRequest, resizingIds, busy: referenceImagesB
 )
 const maxReferenceImages = computed(() => getMaxInputImages(selectedModel.value.id))
 useGenerationShortcut(
-  () => prompt.value.trim().length > 0 && !loading.value && !referenceImagesBusy.value && !showModelCatalog.value && !regionSource.value && !showLocalLayers.value && !extractSource.value,
+  () => prompt.value.trim().length > 0 && !loading.value && !referenceImagesBusy.value && !showModelCatalog.value && !regionSource.value && !showLocalLayers.value && !extractSource.value && !referenceToolsSource.value,
   handleGenerate,
 )
 const desktopGenerationPanel = ref<InstanceType<typeof GenerationPanel>>()
@@ -170,7 +193,7 @@ function isEditableTarget(target: EventTarget | null) {
 }
 
 function handlePaste(event: ClipboardEvent) {
-  if (regionSource.value || showLocalLayers.value || showHistory.value || showModelCatalog.value || isEditableTarget(event.target)) return
+  if (referenceToolsSource.value || extractSource.value || regionSource.value || showLocalLayers.value || showHistory.value || showModelCatalog.value || isEditableTarget(event.target)) return
 
   const files = event.clipboardData?.files
   if (!files?.length || !Array.from(files).some((file) => file.type.startsWith('image/'))) return
@@ -295,7 +318,7 @@ onBeforeUnmount(() => {
 })
 
 async function handleGenerate() {
-  if (referenceImagesBusy.value || regionSource.value) return
+  if (referenceImagesBusy.value || regionSource.value || extractSource.value || showLocalLayers.value || referenceToolsSource.value) return
   const provider = selectedModel.value.provider
   if (!apiKeyStore.hasKeyFor(provider)) {
     showApiKeyDialog.value = true
@@ -456,6 +479,7 @@ function handleHistorySelect(entry: HistoryEntry) {
           @provider-change="changeProvider"
           @open-model-catalog="openModelCatalog"
           @first-image-added="handleFirstImageAdded"
+            @reference-tools="openReferenceTools"
           @toast="showToast"
         />
         <hr class="border-gray-200 dark:border-gray-800" />
@@ -483,6 +507,7 @@ function handleHistorySelect(entry: HistoryEntry) {
             @provider-change="changeProvider"
             @open-model-catalog="openModelCatalog"
             @first-image-added="handleFirstImageAdded"
+            @reference-tools="openReferenceTools"
             @toast="showToast"
           />
         </div>
@@ -597,7 +622,20 @@ function handleHistorySelect(entry: HistoryEntry) {
       <a href="https://headlessui.com/" target="_blank" rel="noopener noreferrer" class="text-violet-500 hover:text-violet-600 dark:text-violet-400 dark:hover:text-violet-300">Headless UI</a>
     </footer>
 
-    <LocalLayerEditor v-if="showLocalLayers" :open-library="openLocalAssetLibrary" :source="localLayerSource" :references="inputImages" :can-add-reference="inputImages.length < maxReferenceImages" @close="showLocalLayers = false" @add-reference="addResultToReferences" />
+    <Teleport to="body">
+      <div v-if="referenceToolsSource" class="fixed inset-0 z-[1100] flex items-center justify-center bg-black/75 p-3" role="dialog" aria-modal="true" aria-label="Reference image tools" @click.self="referenceToolsSource=null" @keydown.esc.stop="referenceToolsSource=null">
+        <section class="flex max-h-[90dvh] w-full max-w-sm flex-col gap-2 overflow-y-auto rounded-xl bg-white p-3 text-gray-900 dark:bg-gray-900 dark:text-white">
+          <header class="flex items-center justify-between gap-2"><h2 class="font-semibold">Reference image tools</h2><button type="button" autofocus class="min-h-10 rounded border px-3" @click="referenceToolsSource=null">Close ×</button></header>
+          <img :src="'data:'+referenceToolsSource.mimeType+';base64,'+referenceToolsSource.base64" alt="Selected reference" class="mx-auto max-h-[35dvh] max-w-full rounded object-contain" />
+          <button type="button" class="rounded bg-violet-600 px-3 py-3 text-left text-white" @click="useReferenceTool('extract')">Extract Region · free</button>
+          <button type="button" :disabled="!canRegionEdit" class="rounded border border-violet-500 px-3 py-3 text-left disabled:opacity-40" @click="useReferenceTool('edit')">Edit Region · AI</button>
+          <p v-if="!canRegionEdit" class="text-xs text-gray-500">Select Gemini Nano Banana 3 to use Edit Region.</p>
+          <button type="button" class="rounded border px-3 py-3 text-left" @click="useReferenceTool('layers')">Local Layer Editor · free</button>
+          <p class="text-xs text-gray-500">Use this image directly. No generation is started by opening a tool.</p>
+        </section>
+      </div>
+    </Teleport>
+    <LocalLayerEditor v-if="showLocalLayers" :open-library="openLocalAssetLibrary" :source="localLayerSource" :source-role="localLayerReference ? 'base' : 'layer'" :references="inputImages" :can-add-reference="inputImages.length < maxReferenceImages" @close="closeLocalLayers" @add-reference="addResultToReferences" />
     <ExtractRegion v-if="extractSource" :source="extractSource" :can-add-reference="inputImages.length < maxReferenceImages" @close="extractSource=null" @reference="addResultToReferences" />
     <RegionEditor v-if="regionSource" :source="regionSource" @close="regionSource = null" @apply="applyRegionEdit" />
 
