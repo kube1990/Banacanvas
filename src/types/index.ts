@@ -62,7 +62,35 @@ export interface ImageIdentity {
   batch?: GenerationBatch
 }
 
+export interface GenerationReferenceDiagnostic {
+  reference: number
+  currentBytes: number
+  mimeType: string
+  originalWidth?: number
+  originalHeight?: number
+  width?: number
+  height?: number
+  originalBytes?: number
+  outputBytes?: number
+  totalMs?: number
+  autoResize?: boolean
+  path?: 'worker' | 'fallback'
+  stages?: Record<string, number>
+}
+
+export interface GenerationDiagnosticReport {
+  version: string
+  settings: Pick<GenerationConfig, 'provider' | 'model' | 'imageSize' | 'aspectRatio' | 'thinkingLevel' | 'googleSearch' | 'googleImageSearch' | 'batchSize' | 'imageBackground'>
+  references: GenerationReferenceDiagnostic[]
+  referenceTotalBytes: number
+  timing: Record<string, number | string>
+  outputBytes: number
+  outputMimeType: string
+  usage?: UsageInfo
+}
+
 export interface HistoryEntry extends ImageIdentity {
+  diagnostics?: GenerationDiagnosticReport
   prompt: string
   config: GenerationConfig
   imageBase64: string
