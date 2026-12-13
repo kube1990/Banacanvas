@@ -67,8 +67,9 @@ const fileInput = ref<HTMLInputElement>()
 const showFullscreenPrompt = ref(false)
 
 // Drag reorder state
-const dragIdx = ref<number | null>(null)
-const dropIdx = ref<number | null>(null)
+const dragId = ref<string | null>(null)
+const dropId = ref<string | null>(null)
+let dragPointer: number | null = null
 
 const canGenerate = computed(() => prompt.value.trim().length > 0 && !props.referenceImagesBusy)
 const maxImages = computed(() => getMaxInputImages(selectedModel.value.id))
@@ -148,25 +149,75 @@ function openFilePicker() {
   fileInput.value?.click()
 }
 
-// Drag reorder handlers
-function onThumbDragStart(idx: number) {
-  dragIdx.value = idx
+// Reorder by stable ID: an import can append references while a drag is in progress.
+function moveReference(fromId: string, toId: string) {
+  if (fromId === toId) return
+  const items = [...inputImages.value]
+  const from = items.findIndex(image => image.id === fromId)
+  const to = items.findIndex(image => image.id === toId)
+  if (from < 0 || to < 0) return
+  const [moved] = items.splice(from, 1)
+  items.splice(to, 0, moved!)
+  inputImages.value = items
 }
-
-function onThumbDragOver(e: DragEvent, idx: number) {
-  e.preventDefault()
-  dropIdx.value = idx
+function moveAdjacent(id: string, direction: number) {
+  const index = inputImages.value.findIndex(image => image.id === id)
+  const target = inputImages.value[index + direction]
+  if (index >= 0 && target) moveReference(id, target.id)
 }
-
-function onThumbDragEnd() {
-  if (dragIdx.value !== null && dropIdx.value !== null && dragIdx.value !== dropIdx.value) {
-    const items = [...inputImages.value]
-    const [moved] = items.splice(dragIdx.value, 1)
-    items.splice(dropIdx.value, 0, moved)
-    inputImages.value = items
+function resetDrag() {
+  dragId.value = null
+  dropId.value = null
+  dragPointer = null
+}
+function onThumbDragStart(event: DragEvent, id: string) {
+  if (dragPointer !== null) { event.preventDefault(); return }
+  dragId.value = id
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', id)
   }
-  dragIdx.value = null
-  dropIdx.value = null
+}
+function onThumbDragOver(event: DragEvent, id: string) {
+  if (!dragId.value || dragPointer !== null) return
+  event.preventDefault()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+  dropId.value = id
+}
+function onThumbDrop(event: DragEvent, id: string) {
+  if (!dragId.value || dragPointer !== null) return
+  event.preventDefault()
+  event.stopPropagation()
+  moveReference(dragId.value, id)
+  resetDrag()
+}
+function referenceAtPointer(event: PointerEvent) {
+  const grid = (event.currentTarget as HTMLElement).closest('[data-reference-grid]')
+  const tile = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('[data-reference-id]')
+  return tile && grid?.contains(tile) ? tile.dataset.referenceId ?? null : null
+}
+function onGripDown(event: PointerEvent, id: string) {
+  if (!event.isPrimary || event.button !== 0 || dragPointer !== null) return
+  const handle = event.currentTarget as HTMLElement
+  event.preventDefault()
+  event.stopPropagation()
+  handle.setPointerCapture(event.pointerId)
+  dragId.value = id
+  dropId.value = id
+  dragPointer = event.pointerId
+}
+function onGripMove(event: PointerEvent) {
+  if (event.pointerId !== dragPointer) return
+  dropId.value = referenceAtPointer(event)
+}
+function onGripUp(event: PointerEvent) {
+  if (event.pointerId !== dragPointer) return
+  const target = referenceAtPointer(event)
+  if (dragId.value && target) moveReference(dragId.value, target)
+  resetDrag()
+}
+function onGripCancel(event: PointerEvent) {
+  if (event.pointerId === dragPointer) resetDrag()
 }
 </script>
 
@@ -335,18 +386,20 @@ function onThumbDragEnd() {
       </div>
 
       <!-- Thumbnail grid with drag reorder -->
-      <div v-if="inputImages.length > 0" class="flex flex-wrap gap-1.5 mb-2">
+      <div v-if="inputImages.length > 0" data-reference-grid class="flex flex-wrap gap-1.5 mb-2">
         <div
           v-for="(img, idx) in inputImages"
           :key="img.id"
+          :data-reference-id="img.id"
           draggable="true"
-          @dragstart="onThumbDragStart(idx)"
-          @dragover="onThumbDragOver($event, idx)"
-          @dragend="onThumbDragEnd"
+          @dragstart="onThumbDragStart($event, img.id)"
+          @dragover="onThumbDragOver($event, img.id)"
+          @drop="onThumbDrop($event, img.id)"
+          @dragend="resetDrag"
           :class="[
             'group relative w-14 h-14 rounded-md overflow-hidden border-2 cursor-grab active:cursor-grabbing transition-all',
-            dragIdx === idx ? 'opacity-40 scale-95' : '',
-            dropIdx === idx && dragIdx !== null && dragIdx !== idx ? 'border-violet-500' : 'border-transparent',
+            dragId === img.id ? 'opacity-60 scale-95' : '',
+            dropId === img.id && dragId !== null && dragId !== img.id ? 'border-violet-500' : 'border-transparent',
           ]"
         >
           <button type="button" class="block h-full w-full cursor-pointer focus-visible:outline-2 focus-visible:outline-violet-500" :disabled="loading || referenceImagesBusy || resizingIds.has(img.id)" :aria-label="'Open tools for reference ' + (idx + 1)" title="Reference image tools" @click="emit('referenceTools', img)">
@@ -357,6 +410,16 @@ function onThumbDragEnd() {
             class="absolute -top-0.5 -right-0.5 w-4 h-4 bg-red-500 text-white rounded-full text-[10px] leading-none flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
           >
             ×
+          </button>
+          <button v-if="inputImages.length > 1" type="button" draggable="false"
+            class="absolute top-0 left-0 z-10 flex h-6 w-6 items-center justify-center rounded-br bg-black/70 text-white cursor-grab active:cursor-grabbing touch-none select-none"
+            :aria-label="'Move reference ' + (idx + 1) + '; use left or right arrow keys'"
+            title="Drag to reorder references"
+            @click.stop @dragstart.prevent.stop
+            @pointerdown="onGripDown($event, img.id)" @pointermove="onGripMove" @pointerup="onGripUp"
+            @pointercancel="onGripCancel" @lostpointercapture="onGripCancel"
+            @keydown.left.prevent.stop="moveAdjacent(img.id, -1)" @keydown.right.prevent.stop="moveAdjacent(img.id, 1)">
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="9" cy="5" r="1.7"/><circle cx="15" cy="5" r="1.7"/><circle cx="9" cy="12" r="1.7"/><circle cx="15" cy="12" r="1.7"/><circle cx="9" cy="19" r="1.7"/><circle cx="15" cy="19" r="1.7"/></svg>
           </button>
           <span class="pointer-events-none absolute bottom-0 left-0 w-full bg-black/50 text-white text-[9px] text-center leading-tight">
             {{ idx + 1 }}
@@ -371,6 +434,7 @@ function onThumbDragEnd() {
         </div>
       </div>
 
+      <p v-if="inputImages.length > 1" class="mb-2 text-xs text-gray-500 dark:text-gray-400">Drag the dotted handle to reorder. Numbers define reference order.</p>
       <p v-if="importingReferences" role="status" aria-live="polite" class="mb-2 flex items-center gap-2 text-xs text-violet-600 dark:text-violet-400">
         <span aria-hidden="true" class="h-4 w-4 animate-spin rounded-full border-2 border-current border-r-transparent"></span>
         Preparing reference images…
