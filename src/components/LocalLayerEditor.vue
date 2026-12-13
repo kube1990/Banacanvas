@@ -9,7 +9,7 @@ import type { MaskPlacement } from '../maskPlacement'
 import { maskCanvas, exportEditMask, type MaskStroke } from '../localMasks'
 import { readLastProject, saveLastProject, exportProject, importProject, downloadWorkspaceFile, type WorkspaceProject } from '../workspaceProject'
 
-const props = defineProps<{ source?: { base64: string; mimeType: string } | null; references: InputImage[]; canAddReference: boolean; openLibrary?: boolean }>()
+const props = defineProps<{ source?: { base64: string; mimeType: string } | null; references: InputImage[]; canAddReference: boolean; openLibrary?: boolean; sourceRole?: 'base' | 'layer' }>()
 const emit = defineEmits<{ (e: 'close'): void; (e: 'addReference', base64: string, mimeType: string): void }>()
 const base = shallowRef<HTMLImageElement | null>(null)
 const originalLayer = shallowRef<HTMLImageElement | null>(null)
@@ -149,7 +149,7 @@ async function startNewProject() {
   await nextTick()
   render()
   pendingProject.value=null;workspaceReady.value=true;workspaceBusy.value=false;workspaceStatus.value='New project · add images'
-  if(props.source)await load('layer',`data:${props.source.mimeType};base64,${props.source.base64}`)
+  if(props.source)await load(props.sourceRole === 'base' ? 'base' : 'layer',`data:${props.source.mimeType};base64,${props.source.base64}`)
 }
 async function downloadProject() {
   const p=snapshot()
@@ -397,7 +397,7 @@ onBeforeUnmount(() => {
         <section class="mb-3 space-y-2 rounded-lg border border-violet-400/60 p-2" aria-label="Workspace project">
           <div class="flex flex-wrap items-center justify-between gap-2"><h3 class="text-sm font-semibold">Workspace · project</h3><span class="text-xs text-gray-500" role="status">{{ workspaceStatus }}</span></div>
           <div v-if="pendingProject && !workspaceReady" class="space-y-2">
-            <p class="text-sm">Previous composition saved {{ new Date(pendingProject.savedAt).toLocaleString() }}. Resume or start a new one.</p>
+            <p class="text-sm">Previous composition saved {{ new Date(pendingProject.savedAt).toLocaleString() }}. Resume or start a new one.<span v-if="sourceRole === 'base'"> Choose New project to use the selected reference as the base.</span></p>
             <button type="button" :disabled="workspaceBusy" class="rounded bg-violet-600 px-3 py-2 text-sm text-white disabled:opacity-40" @click="restoreProject(pendingProject)">Restore last project</button>
           </div>
           <div class="flex flex-wrap gap-2">
