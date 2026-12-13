@@ -3,7 +3,7 @@ import type { InputImage } from './types'
 
 export interface ReferencePreview { width: number; height: number; thumbnail: string }
 type Job = { file: File; autoResizePng?: boolean } | { base64: string; mimeType: string }
-type Reply = { id: number; base64?: string; preview: ReferencePreview; error?: string; originalWidth?: number; originalHeight?: number; outputBytes?: number; timings?: Record<string, number> }
+type Reply = { id: number; base64?: string; preview: ReferencePreview; error?: string; originalWidth?: number; originalHeight?: number; outputBytes?: number; outputMimeType?: string; timings?: Record<string, number> }
 export interface ReferenceDiagnostic {
   originalWidth?: number
   originalHeight?: number
@@ -92,7 +92,18 @@ async function fallback(job: Job): Promise<Reply> {
       context.imageSmoothingEnabled = true
       context.imageSmoothingQuality = 'high'
       context.drawImage(source, 0, 0, width, height)
-      payload = await new Promise<Blob>((resolve, reject) => resized.toBlob(blob => blob?.type === 'image/png' ? resolve(blob) : reject(new Error('PNG encoding failed')), 'image/png'))
+      const rgba = context.getImageData(0, 0, width, height).data
+      let opaque = true
+      for (let i = 3; i < rgba.length; i += 4) {
+        if (rgba[i] !== 255) { opaque = false; break }
+      }
+      if (opaque) {
+        const jpeg = await new Promise<Blob | null>(resolve => resized.toBlob(resolve, 'image/jpeg', 0.95))
+        if (jpeg?.type === 'image/jpeg' && jpeg.size < job.file.size) payload = jpeg
+      }
+      if (payload === file) {
+        payload = await new Promise<Blob>((resolve, reject) => resized.toBlob(blob => blob?.type === 'image/png' ? resolve(blob) : reject(new Error('PNG encoding failed')), 'image/png'))
+      }
       display = resized
     }
     const scale = Math.min(1, 160 / Math.max(width, height))
@@ -106,7 +117,7 @@ async function fallback(job: Job): Promise<Reply> {
     const thumbnail = canvas.toDataURL('image/png')
     canvas.width = canvas.height = 0
     const original = payload ? await readDataUrl(payload) : undefined
-    return { id: 0, base64: original?.slice(original.indexOf(',') + 1), preview: { width, height, thumbnail }, originalWidth, originalHeight, outputBytes: payload?.size }
+    return { id: 0, base64: original?.slice(original.indexOf(',') + 1), preview: { width, height, thumbnail }, originalWidth, originalHeight, outputBytes: payload?.size, outputMimeType: payload?.type }
   } finally {
     source.onload = source.onerror = null
     source.src = ''
@@ -126,7 +137,7 @@ export async function prepareReferenceFile(file: File, autoResizePng = false): P
   const start = performance.now()
   const reply = await prepare({ file, autoResizePng })
   if (!reply.base64) throw new Error('Image read failed')
-  const image = { id: crypto.randomUUID(), base64: reply.base64, mimeType: file.type }
+  const image = { id: crypto.randomUUID(), base64: reply.base64, mimeType: reply.outputMimeType || file.type }
   previews.set(image, Promise.resolve(reply.preview))
   diagnostics.set(image, { originalWidth: reply.originalWidth, originalHeight: reply.originalHeight, width: reply.preview.width, height: reply.preview.height, originalBytes: file.size, outputBytes: reply.outputBytes ?? referenceBytes(image.base64), mimeType: image.mimeType, totalMs: Math.round(performance.now() - start), autoResize: autoResizePng, path: reply.id === 0 ? 'fallback' : 'worker', stages: reply.timings })
   return image
