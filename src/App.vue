@@ -11,6 +11,7 @@ import { useEndNotification } from './composables/useEndNotification'
 import { useResizableSidebar } from './composables/useResizableSidebar'
 import { getHistoryInputImages } from './historyImages'
 import { useReferenceImageResize } from './composables/useReferenceImageResize'
+import { allowFeedbackPaint, getReferencePreview, prepareReferenceFile } from './referenceUpload'
 import { GEMINI_NANO_BANANA_3_MODEL, closestAspectRatio, getAspectRatios, getMaxInputImages } from './config/models'
 import type { HistoryEntry, InputImage, ModelOption, ToastType } from './types'
 import AspectRatioSuggestionDialog from './components/AspectRatioSuggestionDialog.vue'
@@ -149,11 +150,46 @@ async function applyRegionEdit(payload: { annotated: string; instruction: string
 
 // Input images (for image-to-image, max 14)
 const inputImages = ref<InputImage[]>([])
-const { resizeAsPng, request: resizeRequest, resizingIds, busy: referenceImagesBusy, decide: decideResize, restoreImages } = useReferenceImageResize(
+const { resizeAsPng, request: resizeRequest, resizingIds, busy: resizingReferences, decide: decideResize, restoreImages } = useReferenceImageResize(
   inputImages,
   (message) => showToast(message, 'error'),
 )
 const maxReferenceImages = computed(() => getMaxInputImages(selectedModel.value.id))
+const importingCount = ref(0)
+const importingReferences = computed(() => importingCount.value > 0)
+const referenceImagesBusy = computed(() => importingReferences.value || resizingReferences.value)
+let importQueue = Promise.resolve()
+let importEpoch = 0
+
+function cancelReferenceImports() {
+  importEpoch++
+}
+
+function queueReferenceFiles(files: File[]) {
+  if (loading.value) return
+  const candidates = files.filter(file => file.type.startsWith('image/'))
+  if (!candidates.length) return
+  const epoch = importEpoch
+  importingCount.value++
+  importQueue = importQueue.then(async () => {
+    if (epoch !== importEpoch) return
+    await allowFeedbackPaint()
+    for (const file of candidates) {
+      if (epoch !== importEpoch || loading.value || inputImages.value.length >= maxReferenceImages.value) break
+      try {
+        const image = await prepareReferenceFile(file)
+        if (epoch !== importEpoch || loading.value || inputImages.value.length >= maxReferenceImages.value) break
+        const first = inputImages.value.length === 0
+        inputImages.value = [...inputImages.value, image]
+        if (first) handleFirstImageAdded(image.id)
+      } catch {
+        if (epoch === importEpoch) showToast(t('referenceImageDecodeFailed'), 'error')
+      }
+    }
+  }).catch(() => {
+    if (epoch === importEpoch) showToast(t('referenceImageDecodeFailed'), 'error')
+  }).finally(() => { importingCount.value-- })
+}
 useGenerationShortcut(
   () => prompt.value.trim().length > 0 && !loading.value && !referenceImagesBusy.value && !showModelCatalog.value && !regionSource.value && !showLocalLayers.value && !extractSource.value && !referenceToolsSource.value,
   handleGenerate,
@@ -172,17 +208,13 @@ watch(
       return
     }
     if (busy) return
-    const source = new Image()
-    source.onload = () => {
-      suggestImageAspectRatio(source.naturalWidth, source.naturalHeight)
+    let current = true
+    onCleanup(() => { current = false })
+    void getReferencePreview(image).then(({ width, height }) => {
+      if (!current) return
+      suggestImageAspectRatio(width, height)
       pendingFirstImageId.value = null
-    }
-    source.onerror = () => { pendingFirstImageId.value = null }
-    onCleanup(() => {
-      source.onload = source.onerror = null
-      source.src = ''
-    })
-    source.src = `data:${image.mimeType};base64,${image.base64}`
+    }).catch(() => { if (current) pendingFirstImageId.value = null })
   },
 )
 
@@ -212,6 +244,7 @@ const hasWorkspaceContent = computed(() => Boolean(
 
 function clearWorkspace() {
   if (loading.value) return
+  cancelReferenceImports()
   regionBefore.value = null
   prompt.value = ''
   inputImages.value = []
@@ -314,6 +347,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   document.removeEventListener('paste', handlePaste)
+  cancelReferenceImports()
   cancelGeneration()
 })
 
@@ -333,6 +367,7 @@ async function handleGenerate() {
 }
 
 function restoreHistoryReferences(entry: HistoryEntry) {
+  cancelReferenceImports()
   pendingFirstImageId.value = null
   showAspectRatioDialog.value = false
   restoreImages(getHistoryInputImages(entry).map((image) => ({ ...image, id: crypto.randomUUID() })))
@@ -470,6 +505,9 @@ function handleHistorySelect(entry: HistoryEntry) {
           v-model:input-images="inputImages"
           :resizing-ids="resizingIds"
           :reference-images-busy="referenceImagesBusy"
+          :importing-references="importingReferences"
+          @import-files="queueReferenceFiles"
+          @cancel-imports="cancelReferenceImports"
           :loading="loading"
           :has-content="hasWorkspaceContent"
           @generate="handleGenerate"
@@ -498,6 +536,9 @@ function handleHistorySelect(entry: HistoryEntry) {
             v-model:input-images="inputImages"
             :resizing-ids="resizingIds"
             :reference-images-busy="referenceImagesBusy"
+          :importing-references="importingReferences"
+          @import-files="queueReferenceFiles"
+          @cancel-imports="cancelReferenceImports"
             :loading="loading"
             :has-content="hasWorkspaceContent"
             @generate="handleGenerate"
