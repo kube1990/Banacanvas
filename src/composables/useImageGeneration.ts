@@ -8,12 +8,14 @@ import { useOpenRouter } from './useOpenRouter'
 import { useVercelAI } from './useVercelAI'
 import { useI18n } from './useI18n'
 import { backfillHistoryDownloadNames, getHistoryImageIdentity, getImageDownloadName } from '../imageDownload'
-import type { BatchResultItem, GenerationConfig, HistoryEntry, ImageIdentity, InputImage, Provider, ToastType, UsageInfo } from '../types'
+import type { BatchResultItem, GenerationConfig, HistoryEntry, ImageIdentity, InputImage, Provider, ToastType, UsageInfo, GenerationDiagnosticReport, GenerationReferenceDiagnostic } from '../types'
+import { getReferenceDiagnostic, referenceBytes } from '../referenceUpload'
 
 export interface GenerationRequest {
   prompt: string
   config: GenerationConfig
   inputImages: InputImage[]
+  referenceDiagnostics?: GenerationReferenceDiagnostic[]
 }
 
 interface ImageGenerationOptions {
@@ -132,7 +134,25 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
       : e instanceof Error ? e.message : String(e)
   }
 
-  async function saveToHistory(request: GenerationRequest, result: { imageBase64: string; imageMimeType: string; textResponse?: string }, identity: ImageIdentity) {
+  function describeReferences(request: GenerationRequest): GenerationReferenceDiagnostic[] {
+    return request.referenceDiagnostics ?? request.inputImages.map((image, index) => ({
+      ...getReferenceDiagnostic(image), reference: index + 1,
+      currentBytes: referenceBytes(image.base64), mimeType: image.mimeType,
+    }))
+  }
+
+  async function saveToHistory(request: GenerationRequest, result: { imageBase64: string; imageMimeType: string; textResponse?: string; usage?: UsageInfo }, identity: ImageIdentity, perImageTiming?: Record<string, number | string>) {
+    const references = describeReferences(request)
+    const { provider, model, imageSize, aspectRatio, thinkingLevel, googleSearch, googleImageSearch, batchSize, imageBackground } = request.config
+    const report: GenerationDiagnosticReport = {
+      version: 'generation-history-v1',
+      settings: { provider, model, imageSize, aspectRatio, thinkingLevel, googleSearch, googleImageSearch, batchSize, imageBackground },
+      references, referenceTotalBytes: references.reduce((sum, image) => sum + image.currentBytes, 0),
+      timing: { ...generationTiming.value, ...perImageTiming, outcome: 'image received; saving' },
+      outputBytes: referenceBytes(result.imageBase64), outputMimeType: result.imageMimeType,
+      usage: result.usage ? { ...result.usage } : undefined,
+    }
+    const historyStart = performance.now()
     const entry = {
       ...identity,
       prompt: request.prompt,
@@ -141,10 +161,15 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
       imageMimeType: result.imageMimeType,
       inputImages: request.inputImages.map(({ base64, mimeType }) => ({ base64, mimeType })),
       textResponse: result.textResponse,
+      diagnostics: report,
     }
     historyWrites.value++
     try {
       await historyStore.addEntry(entry)
+      const savedAt = Date.now()
+      const start = report.timing.startedAtEpochMs
+      const finalReport = { ...report, timing: { ...report.timing, historySaveMs: Math.round(performance.now() - historyStart), ...(typeof start === 'number' ? { totalWallMs: Math.max(0, savedAt - start) } : {}), historySavedAtEpochMs: savedAt, outcome: 'completed' } }
+      try { await historyStore.attachDiagnostics(identity.id, finalReport) } catch { toast('Image saved, but final diagnostic persistence failed. Export the visible report before reloading.', 'info') }
       return true
     } catch (e: unknown) {
       unsavedHistory.value = [...unsavedHistory.value, entry]
@@ -162,7 +187,13 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
     try {
       for (const entry of unsavedHistory.value) {
         try {
+          const retryStart = performance.now()
           await historyStore.addEntry(entry)
+          if (entry.diagnostics) {
+            const start = entry.diagnostics.timing.startedAtEpochMs
+            const savedAt = Date.now()
+            await historyStore.attachDiagnostics(entry.id, { ...entry.diagnostics, timing: { ...entry.diagnostics.timing, historyRetrySaveMs: Math.round(performance.now() - retryStart), historySavedAtEpochMs: savedAt, ...(typeof start === 'number' ? { totalWallMs: Math.max(0, savedAt - start) } : {}), outcome: 'completed after history retry' } }).catch(() => undefined)
+          }
           await removeBackgroundJob(entry.id).catch(() => undefined)
           unsavedHistory.value = unsavedHistory.value.filter((pending) => pending !== entry)
         } catch (e: unknown) {
@@ -178,6 +209,7 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
   async function generate(request: GenerationRequest) {
     clearResult()
     userCancelled = false
+    request = { ...request, referenceDiagnostics: describeReferences(request) }
     generationTiming.value = {
       startedAtEpochMs: Date.now(), model: request.config.model, provider: request.config.provider,
       referenceCount: request.inputImages.length,
@@ -250,6 +282,7 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
       job = {
         id: crypto.randomUUID(), timestamp: Number(generationTiming.value.startedAtEpochMs), prompt: request.prompt,
         config: { ...request.config }, inputImages: request.inputImages.map(image => ({ ...image })),
+        referenceDiagnostics: request.referenceDiagnostics,
         keyFingerprint: await fingerprintKey(key), phase: 'submitting',
       }
       measure('prepareJobMs', performance.now() - prepareStart)
@@ -414,6 +447,7 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
     const batchId = crypto.randomUUID()
     try {
       const runOne = async (_: unknown, index: number) => {
+        const oneStart = performance.now()
         const ac = new AbortController()
         batchControllers.push(ac)
         try {
@@ -435,7 +469,7 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
             usage: result.usage,
           }]
 
-          await saveToHistory(request, result, identity)
+          await saveToHistory(request, result, identity, { apiWallMs: Math.round(performance.now() - oneStart), imageReceivedMs: Math.max(0, Date.now() - Number(generationTiming.value.startedAtEpochMs)), batchSequence: index + 1 })
         } catch (e: unknown) {
           const msg = e instanceof Error ? e.message : String(e)
           batchResults.value = [...batchResults.value, { error: msg }]
