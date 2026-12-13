@@ -185,6 +185,9 @@ export function useGemini() {
     externalSignal?: AbortSignal,
   ): Promise<GenerationResult> {
     if (!apiKeyStore.geminiKey) throw new Error(t('apiKeyNotSet'))
+    if (!/^[\x21-\x7E]+$/.test(apiKeyStore.geminiKey)) {
+      throw new Error('Gemini API key contains invalid characters or whitespace. Open API Key settings and paste the key again from Google AI Studio. No request was sent.')
+    }
 
     const managed = !externalSignal
     if (managed) {
@@ -236,6 +239,9 @@ export function useGemini() {
     externalSignal?: AbortSignal,
   ): Promise<GenerationResult> {
     if (!apiKeyStore.geminiKey) throw new Error(t('apiKeyNotSet'))
+    if (!/^[\x21-\x7E]+$/.test(apiKeyStore.geminiKey)) {
+      throw new Error('Gemini API key contains invalid characters or whitespace. Open API Key settings and paste the key again from Google AI Studio. No request was sent.')
+    }
 
     const managed = !externalSignal
     if (managed) {
