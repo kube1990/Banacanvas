@@ -13,6 +13,7 @@ import { useI18n } from '../composables/useI18n'
 import type { MessageKey } from '../i18n/messages'
 import GroupedModelSelector from './GroupedModelSelector.vue'
 import ReferenceUrlImport from './ReferenceUrlImport.vue'
+import ReferenceThumbnail from './ReferenceThumbnail.vue'
 
 const { t } = useI18n()
 
@@ -39,6 +40,8 @@ const emit = defineEmits<{
   (e: 'providerChange', provider: Provider): void
   (e: 'openModelCatalog'): void
   (e: 'firstImageAdded', id: string): void
+  (e: 'importFiles', files: File[]): void
+  (e: 'cancelImports'): void
   (e: 'referenceTools', image: InputImage): void
   (e: 'toast', message: string, type: 'error' | 'info'): void
 }>()
@@ -48,6 +51,7 @@ const props = defineProps<{
   hasContent: boolean
   resizingIds: Set<string>
   referenceImagesBusy: boolean
+  importingReferences: boolean
 }>()
 
 const filteredModels = computed(() => getModelsForProvider(selectedProvider.value))
@@ -88,17 +92,6 @@ function handleFileSelect(e: Event) {
   }
 }
 
-let imageImportQueue = Promise.resolve()
-
-function readFileAsDataUrl(file: File) {
-  return new Promise<string | null>((resolve) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(reader.result as string)
-    reader.onerror = () => resolve(null)
-    reader.readAsDataURL(file)
-  })
-}
-
 function addImportedImage(image: InputImage) {
   if (props.loading || inputImages.value.length >= maxImages.value) return
   const first = inputImages.value.length === 0
@@ -108,26 +101,7 @@ function addImportedImage(image: InputImage) {
 
 function addFiles(files: Iterable<File>) {
   const candidates = Array.from(files).filter((file) => file.type.startsWith('image/'))
-  imageImportQueue = imageImportQueue.then(async () => {
-    const toAdd = candidates.slice(0, maxImages.value - inputImages.value.length)
-    const detectFirstImage = inputImages.value.length === 0
-
-    for (const [index, file] of toAdd.entries()) {
-      const result = await readFileAsDataUrl(file)
-      if (!result || inputImages.value.length >= maxImages.value) continue
-
-      const [header, data] = result.split(',')
-      const mimeType = header.match(/data:(.*?);/)?.[1] ?? 'image/png'
-      const id = crypto.randomUUID()
-      inputImages.value = [
-        ...inputImages.value,
-        { id, base64: data, mimeType },
-      ]
-      if (detectFirstImage && index === 0) {
-        emit('firstImageAdded', id)
-      }
-    }
-  })
+  if (candidates.length) emit('importFiles', candidates)
 }
 
 async function importFromClipboard() {
@@ -164,6 +138,7 @@ function removeImage(id: string) {
 }
 
 function clearAllImages() {
+  emit('cancelImports')
   inputImages.value = []
 }
 
@@ -373,12 +348,7 @@ function onThumbDragEnd() {
           ]"
         >
           <button type="button" class="block h-full w-full cursor-pointer focus-visible:outline-2 focus-visible:outline-violet-500" :disabled="loading || referenceImagesBusy || resizingIds.has(img.id)" :aria-label="'Open tools for reference ' + (idx + 1)" title="Reference image tools" @click="emit('referenceTools', img)">
-            <img
-              :src="`data:${img.mimeType};base64,${img.base64}`"
-              class="w-full h-full object-cover"
-              alt=""
-              draggable="false"
-            />
+            <ReferenceThumbnail :image="img" />
           </button>
           <button
             @click.stop="removeImage(img.id)"
@@ -399,6 +369,10 @@ function onThumbDragEnd() {
         </div>
       </div>
 
+      <p v-if="importingReferences" role="status" aria-live="polite" class="mb-2 flex items-center gap-2 text-xs text-violet-600 dark:text-violet-400">
+        <span aria-hidden="true" class="h-4 w-4 animate-spin rounded-full border-2 border-current border-r-transparent"></span>
+        Preparing reference images…
+      </p>
       <!-- Upload zone -->
       <div
         v-if="canAddMore"
@@ -406,6 +380,11 @@ function onThumbDragEnd() {
         @dragover.prevent="dragOver = true"
         @dragleave="dragOver = false"
         @click="openFilePicker"
+        role="button"
+        tabindex="0"
+        :aria-busy="importingReferences"
+        @keydown.enter.prevent="openFilePicker"
+        @keydown.space.prevent="openFilePicker"
         :class="[
           'flex flex-col items-center justify-center rounded-lg border-2 border-dashed cursor-pointer transition-colors',
           inputImages.length > 0 ? 'p-3' : 'p-6',
@@ -422,7 +401,7 @@ function onThumbDragEnd() {
         </p>
       </div>
       <input ref="fileInput" type="file" accept="image/*" multiple class="hidden" @change="handleFileSelect" />
-      <ReferenceUrlImport v-if="canAddMore" :disabled="loading" @add="addImportedImage" />
+      <ReferenceUrlImport v-if="canAddMore" :disabled="loading || importingReferences" @add="addImportedImage" />
     </div>
 
     <!-- Generate + Cancel buttons -->
