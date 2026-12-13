@@ -4,7 +4,7 @@ import { useGemini } from './useGemini'
 import { useOpenRouter } from './useOpenRouter'
 import { useVercelAI } from './useVercelAI'
 import { useI18n } from './useI18n'
-import { backfillHistoryDownloadNames, getHistoryImageIdentity, getImageDownloadName } from '../imageDownload'
+import { getHistoryImageIdentity, getImageDownloadName } from '../imageDownload'
 import type { BatchResultItem, GenerationConfig, HistoryEntry, ImageIdentity, InputImage, Provider, ToastType, UsageInfo } from '../types'
 
 export interface GenerationRequest {
@@ -241,14 +241,7 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
   /** Display one history entry as a single result, or several as a batch gallery. */
   function showHistoryEntries(entries: HistoryEntry[]) {
     clearResult()
-    let selected = entries
-    if (entries.some((entry) => !entry.downloadName && !entry.batch)) {
-      // Use the whole history even when selecting just one image from an old batch.
-      const allEntries = new Map(historyStore.entries.map((entry) => [entry.id, entry]))
-      for (const entry of entries) if (!allEntries.has(entry.id)) allEntries.set(entry.id, entry)
-      const restored = new Map(backfillHistoryDownloadNames([...allEntries.values()]).map((entry) => [entry.id, entry]))
-      selected = entries.map((entry) => restored.get(entry.id)!)
-    }
+    const selected = entries
     if (selected.length === 1) {
       const [entry] = selected
       resultImage.value = entry.imageBase64
