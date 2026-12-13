@@ -59,17 +59,36 @@ function idbGetSummaries(db: IDBDatabase): Promise<HistorySummary[]> {
         cursor.continue()
       } catch (error) { reject(error); tx.abort() }
     }
-    tx.oncomplete = () => {
-      // Preserve legacy batch naming in memory without rewriting any saved record.
-      for (const group of groupHistoryEntries(summaries, true)) {
-        if (group.entries.length < 2 || group.entries.some(e => e.downloadName || e.batch)) continue
-        const first = group.ordered[0]!
-        group.ordered.forEach((entry, index) => {
-          entry.batch = { id: 'legacy:' + first.id, timestamp: first.timestamp, sequence: index + 1 }
-          entry.downloadName = getImageDownloadName(entry.config, first.timestamp, index + 1)
-        })
-      }
-      resolve(summaries)
+    tx.oncomplete = async () => {
+      try {
+        const namingUpdates: HistorySummary[] = []
+        for (const group of groupHistoryEntries(summaries, true)) {
+          if (group.entries.length < 2 || group.entries.some(e => e.downloadName || e.batch)) continue
+          const first = group.ordered[0]!
+          group.ordered.forEach((entry, index) => {
+            entry.batch = { id: 'legacy:' + first.id, timestamp: first.timestamp, sequence: index + 1 }
+            entry.downloadName = getImageDownloadName(entry.config, first.timestamp, index + 1)
+            delete entry.legacyGroup
+            namingUpdates.push(entry)
+          })
+        }
+        // Keep existing legacy filenames stable across reloads/deletions. Only
+        // add identity metadata, one record at a time; never transcode images.
+        for (const summary of namingUpdates) {
+          try {
+            await idbWrite(db, store => {
+              const read = store.get(summary.id)
+              read.onsuccess = () => {
+                const entry = read.result as HistoryEntry | undefined
+                if (!entry || entry.batch || entry.downloadName) return
+                try { store.put({ ...entry, batch: summary.batch, downloadName: summary.downloadName }) }
+                catch { store.transaction.abort() }
+              }
+            })
+          } catch { /* Optional naming repair must not prevent access to originals. */ }
+        }
+        resolve(summaries)
+      } catch (error) { reject(error) }
     }
   })
 }
