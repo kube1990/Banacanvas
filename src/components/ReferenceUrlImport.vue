@@ -3,7 +3,7 @@ import { ref, onBeforeUnmount } from 'vue'
 import type { InputImage } from '../types'
 import { importReferenceUrl } from '../referenceUrl'
 const props = defineProps<{ disabled?: boolean }>()
-const emit = defineEmits<{ (e:'add',image:InputImage):void }>()
+const emit = defineEmits<{ (e:'add',image:InputImage):void; (e:'busy',value:boolean):void }>()
 const url=ref('')
 const busy=ref(false)
 const error=ref('')
@@ -12,15 +12,16 @@ onBeforeUnmount(()=>controller?.abort())
 async function add() {
   if (busy.value || props.disabled || !url.value.trim()) return
   busy.value=true
+  emit('busy',true)
   error.value=''
   const active = new AbortController()
   controller=active
   const timer=setTimeout(()=>active.abort(),25000)
   try {
     const image=await importReferenceUrl(url.value,active.signal)
-    if (!active.signal.aborted && !props.disabled) { emit('add',image); url.value='' }
+    if (!active.signal.aborted && !props.disabled) { emit('busy',false); emit('add',image); url.value='' }
   } catch(e) { error.value=active.signal.aborted?'Image download timed out.':e instanceof Error?e.message:String(e) }
-  finally { clearTimeout(timer); busy.value=false; controller=undefined }
+  finally { clearTimeout(timer); busy.value=false; controller=undefined; emit('busy',false) }
 }
 </script>
 <template>
