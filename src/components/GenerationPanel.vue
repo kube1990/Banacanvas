@@ -441,7 +441,7 @@ function onGripCancel(event: PointerEvent) {
       </p>
       <label v-if="canAddMore" class="mb-2 flex items-start gap-2 text-xs text-gray-600 dark:text-gray-300">
         <input v-model="autoResizeUploads" type="checkbox" class="mt-0.5 accent-violet-600" :disabled="importingReferences" />
-        <span>Auto-resize uploaded PNGs to 1600 px<br /><span class="text-gray-500 dark:text-gray-400">Keeps PNG and aspect ratio. Original files on your device are unchanged.</span></span>
+        <span>Smart reference compression · 1600 px<br /><span class="text-gray-500 dark:text-gray-400">Large opaque PNGs → JPEG 95%; transparency stays PNG. Original files unchanged.</span></span>
       </label>
       <p v-if="inputImages.length && referenceTotalBytes !== undefined" class="mb-2 text-xs text-gray-500 dark:text-gray-400">Reference payload: {{ (referenceTotalBytes / 1000000).toFixed(2) }} MB · before Base64 overhead</p>
       <!-- Upload zone -->
