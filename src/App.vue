@@ -182,8 +182,9 @@ function cancelReferenceImports() {
   importEpoch++
 }
 
+// Reference uploads edit the next request's workspace, not the immutable in-flight snapshot.
+// Opening Android's picker can trigger background recovery and transient loading.
 function queueReferenceFiles(files: File[]) {
-  if (loading.value) return
   const candidates = files.filter(file => file.type.startsWith('image/'))
   if (!candidates.length) return
   const epoch = importEpoch
@@ -193,10 +194,10 @@ function queueReferenceFiles(files: File[]) {
     if (epoch !== importEpoch) return
     await allowFeedbackPaint()
     for (const file of candidates) {
-      if (epoch !== importEpoch || loading.value || inputImages.value.length >= maxReferenceImages.value) break
+      if (epoch !== importEpoch || inputImages.value.length >= maxReferenceImages.value) break
       try {
         const image = await prepareReferenceFile(file, resizePng)
-        if (epoch !== importEpoch || loading.value || inputImages.value.length >= maxReferenceImages.value) break
+        if (epoch !== importEpoch || inputImages.value.length >= maxReferenceImages.value) break
         const first = inputImages.value.length === 0
         inputImages.value = [...inputImages.value, image]
         if (first) handleFirstImageAdded(image.id)
@@ -381,7 +382,7 @@ onBeforeUnmount(() => {
 })
 
 async function handleGenerate() {
-  if (referenceImagesBusy.value || regionSource.value || extractSource.value || showLocalLayers.value || referenceToolsSource.value) return
+  if (loading.value || referenceImagesBusy.value || regionSource.value || extractSource.value || showLocalLayers.value || referenceToolsSource.value) return
   const provider = selectedModel.value.provider
   if (!apiKeyStore.hasKeyFor(provider)) {
     showApiKeyDialog.value = true
