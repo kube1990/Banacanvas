@@ -4,9 +4,7 @@ import type { InputImage } from '../types'
 import { cleanAlpha, alphaBounds } from '../localImageLayers'
 import LocalFullscreenPreview from './LocalFullscreenPreview.vue'
 import AssetLibraryPanel from './AssetLibraryPanel.vue'
-import LocalMaskEditor from './LocalMaskEditor.vue'
-import type { MaskPlacement } from '../maskPlacement'
-import { maskCanvas, exportEditMask, type MaskStroke } from '../localMasks'
+import { maskCanvas, type MaskStroke } from '../localMasks'
 import { readLastProject, saveLastProject, exportProject, importProject, downloadWorkspaceFile, type WorkspaceProject } from '../workspaceProject'
 
 const props = defineProps<{ source?: { base64: string; mimeType: string } | null; references: InputImage[]; canAddReference: boolean; openLibrary?: boolean; sourceRole?: 'base' | 'layer' }>()
@@ -33,27 +31,8 @@ function getLibraryLayer(): Promise<Blob> {
   return canvasBlob(layer.value)
 }
 const fullscreenOpen = ref(false)
-const maskEditor = ref<'overlay'|'base'|null>(null)
-const sourceCrop=shallowRef({x:0,y:0,width:1,height:1})
-const maskPlacement=computed<MaskPlacement|undefined>(()=>base.value&&layer.value?{x:x.value/100,y:y.value/100,width:width.value/100,height:overlayHeight.value/100,rotation:rotation.value,opacity:opacity.value/100,crop:sourceCrop.value}:undefined)
+// Keep saved mask data compatible with older composition projects.
 const overlayMask = shallowRef<MaskStroke[]>([]), baseMask = shallowRef<MaskStroke[]>([])
-function changeMask(strokes:MaskStroke[]) {
-  if(maskEditor.value==='overlay')overlayMask.value=strokes
-  else if(maskEditor.value==='base')baseMask.value=strokes
-  scheduleSave()
-}
-function closeMaskEditor() {
-  if(maskEditor.value==='overlay')rebuildLayer()
-  maskEditor.value=null
-  void persist()
-}
-async function downloadMask() {
-  if(!base.value || !baseMask.value.length || busy.value)return
-  busy.value=true
-  let c:HTMLCanvasElement|undefined
-  try {c=exportEditMask(base.value.naturalWidth,base.value.naturalHeight,baseMask.value);downloadWorkspaceFile(await canvasBlob(c),'banacanvas-edit-mask-'+Date.now()+'.png')}
-  catch(e){fail(e)}finally{if(c)c.width=c.height=0;busy.value=false}
-}
 const fullscreenButton = ref<HTMLButtonElement | null>(null)
 async function closeFullscreen() {
   fullscreenOpen.value = false
@@ -69,7 +48,6 @@ const crop = ref(false)
 const x = ref(50), y = ref(50), width = ref(70), heightStretch = ref(1), rotation = ref(0), opacity = ref(100)
 const baseChoice = ref(''), layerChoice = ref('')
 const error = ref('')
-const removed = ref(0)
 const busy = ref(false)
 let disposed = false
 let baseTicket = 0, layerTicket = 0
@@ -144,7 +122,7 @@ async function startNewProject() {
   ++baseTicket;++layerTicket
   base.value=null;originalLayer.value=null;baseBlob=null;overlayBlob=null
   if(layer.value)layer.value.width=layer.value.height=0
-  layer.value=null;removed.value=0;overlayMask.value=[];baseMask.value=[]
+  layer.value=null;overlayMask.value=[];baseMask.value=[]
   reset();cutoff.value=8;crop.value=false;zoom.value=100;baseChoice.value='';layerChoice.value=''
   await nextTick()
   render()
@@ -224,10 +202,9 @@ function rebuildLayer() {
     if (!ctx) throw new Error('Canvas unavailable.')
     ctx.drawImage(img, 0, 0)
     const pixels = ctx.getImageData(0, 0, c.width, c.height)
-    removed.value = cleanAlpha(pixels.data, cutoff.value)
+    cleanAlpha(pixels.data, cutoff.value)
     ctx.putImageData(pixels, 0, 0)
     const bounds = crop.value ? alphaBounds(pixels.data, c.width, c.height) : null
-    sourceCrop.value=bounds?{x:bounds.x/c.width,y:bounds.y/c.height,width:bounds.width/c.width,height:bounds.height/c.height}:{x:0,y:0,width:1,height:1}
     // Keep crop bounds fixed to the cleaned source, so brush edits cannot shift placement.
     if(overlayMask.value.length){
       const mask=maskCanvas(c.width,c.height,overlayMask.value)
@@ -275,7 +252,7 @@ function render() {
 }
 function clamp(value: number, min: number, max: number) { return Math.min(max, Math.max(min, value)) }
 function beginGesture(event: PointerEvent, mode: GestureMode) {
-  if (busy.value || maskEditor.value || !base.value || !layer.value || !stage.value || activeGesture.value || event.button !== 0) return
+  if (busy.value || !base.value || !layer.value || !stage.value || activeGesture.value || event.button !== 0) return
   const rect = stage.value.getBoundingClientRect()
   if (!rect.width || !rect.height) return
   const cx = rect.left + rect.width * x.value / 100
@@ -388,16 +365,16 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport to="body">
-    <div class="fixed inset-0 z-[70] overflow-y-auto overflow-x-hidden bg-gray-950/90 p-2 sm:p-6" role="dialog" aria-modal="true" aria-label="Local Layer Editor" @keydown.esc="maskEditor ? closeMaskEditor() : fullscreenOpen ? closeFullscreen() : closeEditor()">
+    <div class="fixed inset-0 z-[70] overflow-y-auto overflow-x-hidden bg-gray-950/90 p-2 sm:p-6" role="dialog" aria-modal="true" aria-label="Local Layer Editor" @keydown.esc="fullscreenOpen ? closeFullscreen() : closeEditor()">
       <div class="mx-auto w-full min-w-0 max-w-5xl rounded-xl bg-white p-3 text-gray-900 dark:bg-gray-900 dark:text-gray-100 sm:p-5">
         <header class="mb-3 flex items-center justify-between gap-2">
-          <div><h2 class="font-semibold">Local Layer Editor · experimental</h2><p class="text-xs text-gray-500">Browser only · no API requests · originals unchanged</p></div>
+          <div><h2 class="font-semibold">Local Layer Editor</h2><p class="text-xs text-gray-500">Free · local</p></div>
           <button type="button" class="rounded border px-3 py-2" @click="closeEditor">Close</button>
         </header>
         <section class="mb-3 space-y-2 rounded-lg border border-violet-400/60 p-2" aria-label="Workspace project">
-          <div class="flex flex-wrap items-center justify-between gap-2"><h3 class="text-sm font-semibold">Workspace · project</h3><span class="text-xs text-gray-500" role="status">{{ workspaceStatus }}</span></div>
+          <div class="flex flex-wrap items-center justify-between gap-2"><h3 class="text-sm font-semibold">Project</h3><span class="text-xs text-gray-500" role="status">{{ workspaceStatus }}</span></div>
           <div v-if="pendingProject && !workspaceReady" class="space-y-2">
-            <p class="text-sm">Previous composition saved {{ new Date(pendingProject.savedAt).toLocaleString() }}. Resume or start a new one.<span v-if="sourceRole === 'base'"> Choose New project to use the selected reference as the base.</span></p>
+            <p class="text-sm">Saved {{ new Date(pendingProject.savedAt).toLocaleString() }}.<span v-if="sourceRole === 'base'"> New project uses the selected reference.</span></p>
             <button type="button" :disabled="workspaceBusy" class="rounded bg-violet-600 px-3 py-2 text-sm text-white disabled:opacity-40" @click="restoreProject(pendingProject)">Restore last project</button>
           </div>
           <div class="flex flex-wrap gap-2">
@@ -406,7 +383,7 @@ onBeforeUnmount(() => {
             <label class="cursor-pointer rounded border px-3 py-2 text-sm">Open project<input type="file" accept=".zip,.bcproject,application/zip" class="sr-only" :disabled="workspaceBusy" @change="openProjectFile" /></label>
           </div>
           <p v-if="workspaceError" role="alert" class="text-xs text-red-500">{{ workspaceError }}</p>
-          <p class="text-xs text-gray-500">Autosave is local to this browser and site address. Download project ZIP to move between versions or devices.</p>
+          <p class="text-xs text-gray-500">Local autosave · ZIP backup for transfer.</p>
         </section>
         <div v-show="workspaceReady" :inert="workspaceBusy">
         <div ref="librarySection" class="mb-3">
@@ -424,9 +401,11 @@ onBeforeUnmount(() => {
               <option value="">Or choose overlay from references</option><option v-for="(r,i) in references" :key="r.id" :value="r.id">Reference {{ i+1 }}</option>
             </select>
             <p class="text-xs text-gray-500">Base: {{ dims }} · Layer: {{ layerDims }}</p>
-            <label class="block text-sm">Alpha cleanup threshold: {{ cutoff }}<input v-model.number="cutoff" type="range" min="0" max="64" class="block w-full accent-violet-600" :disabled="!layer || busy" /></label>
-            <p class="text-xs text-gray-500">{{ removed.toLocaleString() }} low-alpha pixels removed. 0 = no cleanup.</p>
-            <label class="flex items-center gap-2 text-sm"><input v-model="crop" type="checkbox" :disabled="!layer || busy" /> Trim transparent border (changes alignment)</label>
+            <details class="space-y-2 rounded border border-gray-300 p-2 dark:border-gray-700" v-if="layer">
+              <summary class="cursor-pointer text-sm font-medium">Advanced · transparency</summary>
+              <label class="block text-sm">Alpha cleanup: {{ cutoff }}<input v-model.number="cutoff" type="range" min="0" max="64" class="block w-full accent-violet-600" :disabled="busy" /></label>
+              <label class="flex items-center gap-2 text-sm"><input v-model="crop" type="checkbox" :disabled="busy" /> Trim transparent border (changes alignment)</label>
+            </details>
             <details class="space-y-2 rounded border border-gray-300 p-2 dark:border-gray-700" v-if="base && layer">
               <summary class="cursor-pointer text-sm font-medium">Advanced · precise transform</summary>
               <label class="block text-sm">X position: {{ x.toFixed(1) }}%<input v-model.number="x" type="range" min="-50" max="150" step="0.1" class="block w-full accent-violet-600" /></label>
@@ -448,13 +427,7 @@ onBeforeUnmount(() => {
               <label class="flex items-center gap-1"><input v-model="showHandles" type="checkbox" /> Object move</label>
               <button ref="fullscreenButton" type="button" :disabled="(!base && !layer) || busy" class="rounded bg-violet-600 px-3 py-2 text-white disabled:opacity-40" @click="fullscreenOpen = true">⛶ Preview Fullscreen</button>
             </div>
-            <div class="flex flex-wrap gap-2">
-              <button type="button" :disabled="!originalLayer || busy" class="rounded border border-violet-500 px-3 py-2 text-sm disabled:opacity-40" @click="maskEditor='overlay'">Retouch overlay{{ overlayMask.length ? ' · '+overlayMask.length : '' }}</button>
-              <button type="button" :disabled="!base || busy" class="rounded border border-violet-500 px-3 py-2 text-sm disabled:opacity-40" @click="maskEditor='base'">Mark old equipment{{ baseMask.length ? ' · '+baseMask.length : '' }}</button>
-              <button v-if="baseMask.length" type="button" :disabled="!base || busy" class="rounded bg-violet-600 px-3 py-2 text-sm text-white disabled:opacity-40" @click="downloadMask">Download AI mask PNG</button>
-            </div>
-            <p v-if="baseMask.length" class="text-xs text-gray-500">AI mask: white = edit, black = protect. Mask matches base/composite resolution. No AI request is made here.</p>
-            <p v-if="base && layer" class="text-xs text-gray-500">Drag inside to move. Corners scale proportionally; square side handles stretch width or height. Top circle rotates. Advanced controls are below.</p>
+            <p v-if="base && layer" class="text-xs text-gray-500">Drag to move · corners resize · sides stretch · top rotates.</p>
             <div class="relative w-full overflow-auto rounded border" style="max-height:70vh;overscroll-behavior:contain">
               <div class="mx-auto" :style="{width: zoom+'%', maxWidth: zoom===100 ? 'min(100%, '+(65*previewAspect)+'vh)' : 'none'}">
                 <div ref="stage" class="relative w-full select-none" :style="{aspectRatio:String(previewAspect),backgroundColor:'#e5e7eb',backgroundImage:'conic-gradient(#bfc3ca 25%,#e5e7eb 0 50%,#bfc3ca 0 75%,#e5e7eb 0)',backgroundSize:'20px 20px'}"
@@ -483,14 +456,12 @@ onBeforeUnmount(() => {
               <button type="button" :disabled="!base || !layer || busy" class="rounded bg-violet-600 px-3 py-2 text-sm text-white disabled:opacity-40" @click="exportImage('composite')">Download composite PNG</button>
               <button type="button" :disabled="!base || !layer || busy || !canAddReference" class="rounded border px-3 py-2 text-sm disabled:opacity-40" @click="exportImage('composite', true)">Add composite to references</button>
             </div>
-            <p class="text-xs text-gray-500">Export uses full image resolution. Preview is scaled. Canvas placement does not invent missing parts; the base photo remains underneath.</p>
+            <p class="text-xs text-gray-500">PNG export at full resolution.</p>
           </div>
         </div>
         </div>
       </div>
     </div>
-    <LocalMaskEditor v-if="maskEditor==='overlay' && originalLayer" :image="originalLayer" kind="overlay" :strokes="overlayMask" :context-base="base" :placement="maskPlacement" :cutoff="cutoff" @change="changeMask" @close="closeMaskEditor" />
-    <LocalMaskEditor v-else-if="maskEditor==='base' && base" :image="base" kind="base" :strokes="baseMask" :context-base="base" :context-layer="layer" :placement="maskPlacement" @change="changeMask" @close="closeMaskEditor" />
     <LocalFullscreenPreview v-if="fullscreenOpen" :aspect="previewAspect" :can-compare="Boolean(base && layer)" :draw="drawFullscreen" @close="closeFullscreen" />
   </Teleport>
 </template>
