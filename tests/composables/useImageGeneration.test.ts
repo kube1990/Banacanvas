@@ -389,13 +389,12 @@ describe('result helpers', () => {
   })
 
   it('uses the full old batch when selecting just one image completed seconds later', () => {
-    // The store resolves batch identity before returning a requested original.
-    const loaded = backfillHistoryDownloadNames([entry(1), entry(2), entry(3)].map((item, index) => ({ ...item, timestamp: 1000 + index * 10_000 })))
+    history.entries = [entry(1), entry(2), entry(3)].map((entry, index) => ({ ...entry, timestamp: 1000 + index * 10_000 }))
     const gen = useImageGeneration({ toast, notify })
-    gen.showHistoryEntries([loaded[2]!])
-    expect(gen.resultIdentity.value?.downloadName).toBe(getImageDownloadName(loaded[0]!.config, 1000, 3))
+    gen.showHistoryEntries([history.entries[2]!])
+    expect(gen.resultIdentity.value?.downloadName).toBe(getImageDownloadName(history.entries[0]!.config, 1000, 3))
     expect(gen.resultIdentity.value?.batch?.sequence).toBe(3)
-    gen.showHistoryEntries([...loaded].reverse())
+    gen.showHistoryEntries([...history.entries].reverse())
     expect(gen.batchResults.value.map((item) => item.identity?.batch?.sequence)).toEqual([3, 2, 1])
   })
 
