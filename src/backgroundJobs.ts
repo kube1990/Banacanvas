@@ -1,4 +1,4 @@
-import type { GenerationConfig, InputImage } from './types'
+import type { GenerationConfig, InputImage, GenerationReferenceDiagnostic } from './types'
 
 export interface BackgroundJob {
   id: string
@@ -9,6 +9,7 @@ export interface BackgroundJob {
   keyFingerprint: string
   interactionId?: string
   timing?: Record<string, number | string>
+  referenceDiagnostics?: GenerationReferenceDiagnostic[]
   phase: 'submitting' | 'accepted' | 'unknown'
 }
 
