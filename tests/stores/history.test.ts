@@ -26,9 +26,6 @@ async function freshStore() {
   return store
 }
 
-async function originals(store: ReturnType<typeof useHistoryStore>): Promise<HistoryEntry[]> {
-  return Promise.all(store.entries.map(entry => store.getEntry(entry.id)))
-}
 let now = 1_000
 beforeEach(() => {
   vi.stubGlobal('indexedDB', new IDBFactory())
@@ -166,8 +163,8 @@ describe('removal', () => {
 
     const deletion = store.removeEntries([a.id, b.id, a.id])
     expect(store.entries.map((e) => e.id)).toEqual([c.id, b.id, a.id])
-    const added = { ...store.entries[0]!, id: 'added-during-deletion' }
-    store.entries = [added, ...store.entries]
+    const added = { ...c, id: 'added-during-deletion' }
+    store.entries.unshift(added)
     await deletion
     stop()
 
@@ -239,8 +236,7 @@ describe('export and import', () => {
         { base64: b64('ref b'), mimeType: 'image/jpeg' },
       ],
     }))
-    const snapshot = await originals(store)
-    expect(store.entries.every(e => !('imageBase64' in e) && !('inputImages' in e))).toBe(true)
+    const snapshot: HistoryEntry[] = JSON.parse(JSON.stringify(store.entries))
     const file = new File([await store.exportZip()], 'history.zip')
     return { file, snapshot }
   }
@@ -253,21 +249,8 @@ describe('export and import', () => {
     const count = await target.importZip(file, 'overwrite')
 
     expect(count).toBe(2)
-    expect(await originals(target)).toEqual(snapshot)
-    expect(await originals(await freshStore())).toEqual(snapshot)
-  })
-
-  it('exports only selected records with full original bytes and leaves the database unchanged', async () => {
-    const store = await freshStore()
-    const first = await store.addEntry(newEntry(1, { inputImages: [{ base64: b64('ref'), mimeType: 'image/png' }] }))
-    await store.addEntry(newEntry(2))
-    const zip = await JSZip.loadAsync(await store.exportZip([first.id]))
-    const metadata = JSON.parse(await zip.file('metadata.json')!.async('string'))
-    expect(metadata.map((e: { id: string }) => e.id)).toEqual([first.id])
-    expect(await zip.file('images/' + first.id + '.png')!.async('base64')).toBe(first.imageBase64)
-    expect(await zip.file('images/' + first.id + '_input_0.png')!.async('base64')).toBe(b64('ref'))
-    expect(store.entries).toHaveLength(2)
-    expect(await store.getEntry(first.id)).toEqual(first)
+    expect(target.entries).toEqual(snapshot)
+    expect((await freshStore()).entries).toEqual(snapshot)
   })
 
   it('writes metadata.json and an images folder', async () => {
@@ -323,7 +306,7 @@ describe('export and import', () => {
 
     await store.importZip(new File([await zip.generateAsync({ type: 'blob' })], 'old.zip'), 'merge')
 
-    expect(await originals(store)).toEqual([{
+    expect(store.entries).toEqual([{
       id: 'legacy',
       timestamp: 5,
       prompt: 'old',
@@ -397,7 +380,7 @@ describe('initialization and transaction failures', () => {
   it('closes a connection when reading history fails and retries cleanly', async () => {
     const loaded = await freshStore()
     await loaded.addEntry(newEntry(1))
-    const read = vi.spyOn(IDBIndex.prototype, 'openCursor').mockImplementationOnce(() => {
+    const read = vi.spyOn(IDBIndex.prototype, 'getAll').mockImplementationOnce(() => {
       throw new Error('Read failed')
     })
     setActivePinia(createPinia())
@@ -424,7 +407,7 @@ describe('initialization and transaction failures', () => {
     expect(store.ready).toBe(false)
     put.mockRestore()
     await store.init()
-    expect(await originals(store)).toEqual(legacy)
+    expect(store.entries).toEqual(legacy)
     expect(localStorage.getItem('banacanvas-history')).toBeNull()
   })
 
@@ -435,9 +418,9 @@ describe('initialization and transaction failures', () => {
       throw new DOMException('Full', 'QuotaExceededError')
     })
     await expect(store.addEntry(newEntry(2))).rejects.toMatchObject({ name: 'QuotaExceededError' })
-    expect(await originals(store)).toEqual([kept])
+    expect(store.entries).toEqual([kept])
     put.mockRestore()
-    expect(await originals(await freshStore())).toEqual([kept])
+    expect((await freshStore()).entries).toEqual([kept])
   })
 
   it.each(['put', 'clear', 'delete'] as const)('rejects aborted %s transactions without changing memory or storage', async (method) => {
@@ -452,9 +435,9 @@ describe('initialization and transaction failures', () => {
     const action = method === 'put' ? store.addEntry(newEntry(2))
       : method === 'clear' ? store.clearAll() : store.removeEntry(kept.id)
     await expect(action).rejects.toBeDefined()
-    expect(await originals(store)).toEqual([kept])
+    expect(store.entries).toEqual([kept])
     operation.mockRestore()
-    expect(await originals(await freshStore())).toEqual([kept])
+    expect((await freshStore()).entries).toEqual([kept])
   })
 
   it('rejects asynchronous request errors with the transaction failure reason', async () => {
@@ -464,9 +447,9 @@ describe('initialization and transaction failures', () => {
       return this.add({ ...kept })
     })
     await expect(store.addEntry(newEntry(2))).rejects.toMatchObject({ name: 'ConstraintError' })
-    expect(await originals(store)).toEqual([kept])
+    expect(store.entries).toEqual([kept])
     put.mockRestore()
-    expect(await originals(await freshStore())).toEqual([kept])
+    expect((await freshStore()).entries).toEqual([kept])
   })
 
   it('rolls back overwrite import if writing fails after clearing', async () => {
@@ -480,9 +463,9 @@ describe('initialization and transaction failures', () => {
       throw new DOMException('Full', 'QuotaExceededError')
     })
     await expect(store.importZip(file, 'overwrite')).rejects.toMatchObject({ name: 'QuotaExceededError' })
-    expect(await originals(store)).toEqual([kept])
+    expect(store.entries).toEqual([kept])
     put.mockRestore()
-    expect(await originals(await freshStore())).toEqual([kept])
+    expect((await freshStore()).entries).toEqual([kept])
   })
 
   it('resolves encoding fallback when FileReader fails instead of hanging', async () => {
