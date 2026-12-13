@@ -103,11 +103,21 @@ const waterfallColCount = computed(() => props.fullPage
   : containerWidth.value >= 400 ? 3 : 2)
 const waterfallColumns = computed(() => {
   const cols: HistoryGroup[][] = Array.from({ length: waterfallColCount.value }, () => [])
-  historyGroups.value.forEach((group, i) => cols[i % waterfallColCount.value].push(group))
+  visibleGroups.value.forEach((group, i) => cols[i % waterfallColCount.value].push(group))
   return cols
 })
 
 const historyGroups = computed<HistoryGroup[]>(() => groupHistoryEntries(historyStore.entries, groupBatches.value))
+const pageSize = 20
+const page = ref(0)
+const pageCount = computed(() => Math.max(1, Math.ceil(historyGroups.value.length / pageSize)))
+const visibleGroups = computed(() => historyGroups.value.slice(page.value * pageSize, (page.value + 1) * pageSize))
+watch(pageCount, count => { page.value = Math.min(page.value, count - 1) })
+function changePage(next: number) {
+  closeBatch()
+  page.value = Math.max(0, Math.min(pageCount.value - 1, next))
+  containerRef.value?.querySelector('[data-history-scroll]')?.scrollTo({ top: 0 })
+}
 const openBatch = shallowRef<{ key: string; anchor: HTMLButtonElement; id: string } | null>(null)
 const activeGroup = computed(() => historyGroups.value.find((group) => group.key === openBatch.value?.key))
 function closeBatch(restoreFocus = false) {
@@ -163,15 +173,16 @@ const exporting = ref(false)
 const showImportDialog = ref(false)
 const pendingImportFile = ref<File | null>(null)
 const importFileInput = ref<HTMLInputElement | null>(null)
-async function handleExport() {
+async function handleExport(pageOnly = false) {
   if (historyStore.entries.length === 0) return
   exporting.value = true
   try {
-    const blob = await historyStore.exportZip()
+    const ids = pageOnly ? visibleGroups.value.flatMap(group => group.entries.map(entry => entry.id)) : undefined
+    const blob = await historyStore.exportZip(ids)
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `banacanvas-history-${new Date().toISOString().slice(0, 19).replace(/[T:]/g, '-')}.zip`
+    a.download = `banacanvas-history${pageOnly ? `-page-${page.value + 1}` : ''}-${new Date().toISOString().slice(0, 19).replace(/[T:]/g, '-')}.zip`
     a.click()
     URL.revokeObjectURL(url)
     emit('toast', t('exportSuccess'), 'success')
@@ -280,7 +291,7 @@ async function confirmImport(mode: 'merge' | 'overwrite') {
             </div>
           </div>
           <!-- Export button -->
-          <button v-if="historyStore.entries.length > 0" type="button" @click="handleExport" :disabled="exporting || clearing || !historyStore.ready" class="text-gray-400 hover:text-violet-500 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed" :title="t('exportHistory')" :aria-label="t('exportHistory')">
+          <button v-if="historyStore.entries.length > 0" type="button" @click="handleExport(false)" :disabled="exporting || clearing || !historyStore.ready" class="text-gray-400 hover:text-violet-500 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed" :title="t('exportHistory')" :aria-label="t('exportHistory')">
             <svg v-if="exporting" class="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24" aria-hidden="true">
               <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
               <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
@@ -304,7 +315,14 @@ async function confirmImport(mode: 'merge' | 'overwrite') {
         </div>
       </div>
     </div>
-    <div v-if="historyStore.initializing" role="status" class="flex-1 flex items-center justify-center p-8 text-sm text-gray-500 dark:text-gray-400">{{ t('historyLoading') }}</div>
+    <div v-if="active && historyStore.ready && historyStore.entries.length" class="mb-2 flex shrink-0 flex-wrap items-center justify-between gap-2 text-xs">
+      <button type="button" :disabled="page === 0 || exporting" class="rounded border px-3 py-2 disabled:opacity-40" @click="changePage(page - 1)">← Previous</button>
+      <span>Page {{ page + 1 }} / {{ pageCount }}</span>
+      <button type="button" :disabled="page >= pageCount - 1 || exporting" class="rounded border px-3 py-2 disabled:opacity-40" @click="changePage(page + 1)">Next →</button>
+      <button type="button" :disabled="exporting || clearing" class="w-full rounded border border-violet-500 px-3 py-2 text-violet-600 dark:text-violet-400 disabled:opacity-40" @click="handleExport(true)">Export this page · ZIP</button>
+    </div>
+    <div v-if="!active" class="flex-1" />
+    <div v-else-if="historyStore.initializing" role="status" class="flex-1 flex items-center justify-center p-8 text-sm text-gray-500 dark:text-gray-400">{{ t('historyLoading') }}</div>
     <div v-else-if="historyStore.initError" role="alert" class="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300">
       <p>{{ t('historyLoadFailed', { error: historyStore.initError }) }}</p>
       <button type="button" class="mt-3 rounded-lg border border-red-300 px-3 py-1.5 font-medium hover:bg-red-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-500 dark:border-red-800 dark:hover:bg-red-900/40" @click="retryInit">{{ t('historyRetry') }}</button>
@@ -316,7 +334,7 @@ async function confirmImport(mode: 'merge' | 'overwrite') {
       </div>
     </div>
     <div v-else data-history-scroll class="grid auto-rows-max items-start gap-3 overflow-y-auto flex-1 min-h-0 p-1" :style="{ gridTemplateColumns: `repeat(${viewMode === 'list' ? 1 : gridCols}, minmax(0, 1fr))` }">
-      <HistoryGroupCard v-for="group in historyGroups" :key="group.key" :group="group" :view-mode="viewMode" :full-page="fullPage" :expanded="openBatch?.key === group.key" :time-label="formatTime(group.representative.timestamp)" @select-group="handleSelectGroup" @remove="handleRemoveGroup" @toggle="toggleGroup" />
+      <HistoryGroupCard v-for="group in visibleGroups" :key="group.key" :group="group" :view-mode="viewMode" :full-page="fullPage" :expanded="openBatch?.key === group.key" :time-label="formatTime(group.representative.timestamp)" @select-group="handleSelectGroup" @remove="handleRemoveGroup" @toggle="toggleGroup" />
     </div>
     <HistoryBatchPopover v-if="active && openBatch && activeGroup" :key="openBatch.id" :group="activeGroup" :anchor="openBatch.anchor" :id="openBatch.id" @close="closeBatch" @select="handleBatchImageSelect" />
     <ClearHistoryDialog :open="showClearDialog" :busy="clearing" :count="historyStore.entries.length" @close="showClearDialog = false" @confirm="handleClear" />
