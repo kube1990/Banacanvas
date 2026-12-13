@@ -30,8 +30,20 @@ self.onmessage = async ({ data }) => {
         ctx.imageSmoothingEnabled = true
         ctx.imageSmoothingQuality = 'high'
         ctx.drawImage(bitmap, 0, 0, width, height)
-        payload = await resized.convertToBlob({ type: 'image/png' })
-        if (payload.type !== 'image/png') throw new Error('PNG encoding unavailable')
+        // Inspect actual alpha, not just the PNG color type. Preserve transparent assets.
+        const rgba = ctx.getImageData(0, 0, width, height).data
+        let opaque = true
+        for (let i = 3; i < rgba.length; i += 4) {
+          if (rgba[i] !== 255) { opaque = false; break }
+        }
+        if (opaque) {
+          const jpeg = await resized.convertToBlob({ type: 'image/jpeg', quality: 0.95 })
+          if (jpeg.type === 'image/jpeg' && jpeg.size < original.size) payload = jpeg
+        }
+        if (payload === original) {
+          payload = await resized.convertToBlob({ type: 'image/png' })
+          if (payload.type !== 'image/png') throw new Error('PNG encoding unavailable')
+        }
         display = resized
       }
       timings.resizeMs = performance.now() - start
@@ -46,7 +58,7 @@ self.onmessage = async ({ data }) => {
       ctx.drawImage(display, 0, 0, canvas.width, canvas.height)
       const thumbnail = await readDataUrl(await canvas.convertToBlob({ type: 'image/png' }))
       timings.thumbnailMs = performance.now() - start
-      self.postMessage({ id, base64: raw?.slice(raw.indexOf(',') + 1), preview: { width, height, thumbnail }, timings, originalWidth, originalHeight, outputBytes: payload.size })
+      self.postMessage({ id, base64: raw?.slice(raw.indexOf(',') + 1), preview: { width, height, thumbnail }, timings, originalWidth, originalHeight, outputBytes: payload.size, outputMimeType: payload.type })
     } finally { bitmap.close() }
   } catch (error) { self.postMessage({ id, error: String(error) }) }
 }
