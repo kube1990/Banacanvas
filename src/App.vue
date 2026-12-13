@@ -155,7 +155,7 @@ async function applyRegionEdit(payload: { annotated: string; instruction: string
 const inputImages = ref<InputImage[]>([])
 const referenceDiagnostics = computed(() => inputImages.value.map((img, index) => ({ ...getReferenceDiagnostic(img), reference: index + 1, currentBytes: referenceBytes(img.base64), mimeType: img.mimeType })))
 const referenceTotalBytes = computed(() => referenceDiagnostics.value.reduce((sum, row) => sum + row.currentBytes, 0))
-const diagnosticsText = computed(() => JSON.stringify({ version: 'reference-timing-jpeg95-v1', currentReferences: referenceDiagnostics.value, currentReferenceTotalBytes: referenceTotalBytes.value, latestBackgroundGeneration: generationTiming.value, note: 'POST time includes upload, network and server response; retrieval includes polling, sleep/background suspension and response processing. Current references may differ from the last generation.' }, null, 2))
+const diagnosticsText = computed(() => JSON.stringify({ version: 'network-diagnostics-v2-jpeg95', currentReferences: referenceDiagnostics.value, currentReferenceTotalBytes: referenceTotalBytes.value, latestBackgroundGeneration: generationTiming.value, note: 'XHR upload milestones are browser-reported, not server-acknowledged. Upload time can include connection setup/preflight; time after upload until response headers includes network and server processing, not pure inference. Missing events are not estimated. Retrieval includes polling and suspension. Current references may differ from the last generation.' }, null, 2))
 const generationClockNow = ref(Date.now())
 const generationClockActive = computed(() => typeof generationTiming.value.startedAtEpochMs === 'number' && generationTiming.value.attemptEndedAtEpochMs === undefined)
 watch(generationClockActive, (active, _previous, onCleanup) => {
@@ -617,6 +617,20 @@ function handleHistorySelect(entry: HistoryEntry) {
               <p class="text-xs text-gray-500 dark:text-gray-400">{{ generationTiming.outcome }}</p>
             </div>
             <button type="button" class="rounded-md border border-gray-300 dark:border-gray-600 px-3 py-2 text-xs" @click="copyDiagnostics">{{ diagnosticsCopied ? 'Copied' : 'Copy Diagnostics' }}</button>
+          </div>
+          <div v-if="generationTiming.requestBodyBytes !== undefined" class="mt-3 space-y-1 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-1">
+              <span>{{ generationTiming.uploadCompleteMs !== undefined ? 'Upload finished (browser)' : generationTiming.outcome === 'submitting' ? 'Sending request' : 'Request upload' }}</span>
+              <span class="tabular-nums">{{ (Number(generationTiming.uploadReportedBytes ?? 0) / 1000000).toFixed(2) }} / {{ (Number(generationTiming.requestBodyBytes) / 1000000).toFixed(2) }} MB</span>
+            </div>
+            <progress class="w-full h-2 accent-violet-600" :value="Math.min(Number(generationTiming.uploadReportedBytes ?? 0), Number(generationTiming.requestBodyBytes))" :max="Math.max(1, Number(generationTiming.requestBodyBytes))" aria-label="Browser-reported request upload progress"></progress>
+            <div class="flex flex-wrap gap-x-4 gap-y-1 text-gray-500 dark:text-gray-400">
+              <span v-if="generationTiming.uploadCompleteMs !== undefined">Upload: {{ (Number(generationTiming.uploadCompleteMs) / 1000).toFixed(2) }} s</span>
+              <span v-if="generationTiming.afterUploadUntilHeadersMs !== undefined">After upload → response: {{ (Number(generationTiming.afterUploadUntilHeadersMs) / 1000).toFixed(2) }} s</span>
+              <span v-else-if="generationTiming.uploadCompleteMs !== undefined && generationTiming.outcome === 'submitting'">Waiting for Google response…</span>
+              <span v-if="generationTiming.createHttpStatus !== undefined">HTTP {{ generationTiming.createHttpStatus }}</span>
+            </div>
+            <p class="text-gray-500 dark:text-gray-400">Browser upload progress is not a server acknowledgment.</p>
           </div>
           <div class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-gray-500 dark:text-gray-400">
             <span v-if="generationTiming.readyToMinimizeMs !== undefined">Task saved: {{ (Number(generationTiming.readyToMinimizeMs) / 1000).toFixed(2) }} s</span>
