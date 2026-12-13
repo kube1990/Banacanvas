@@ -27,6 +27,7 @@ const batchSize = defineModel<number>('batchSize', { default: 1 })
 const emit = defineEmits<{
   (e: 'clear'): void
   (e: 'addReference', base64: string, mimeType: string): void
+  (e: 'extractRegion', base64: string, mimeType: string): void
 }>()
 
 const showFullscreen = ref(false)
@@ -389,6 +390,7 @@ const isBatchMode = () => (props.batchResults?.length ?? 0) > 0 || (props.batchP
             <button type="button" class="rounded border border-gray-400 px-2 py-1 cursor-pointer" @click="downloadImage(item.imageBase64!, item.imageMimeType!, item.identity, 'original')">Original / stored</button>
             <button type="button" class="rounded border border-gray-400 px-2 py-1 cursor-pointer" @click="downloadImage(item.imageBase64!, item.imageMimeType!, item.identity, 'png')">PNG</button>
             <button type="button" class="rounded border border-gray-400 px-2 py-1 cursor-pointer" @click="downloadImage(item.imageBase64!, item.imageMimeType!, item.identity, 'webp')">WebP</button>
+            <button type="button" class="rounded border border-violet-500 px-2 py-1 text-violet-600 dark:text-violet-300" @click="emit('extractRegion',item.imageBase64!,item.imageMimeType!)">Extract</button>
           </div>
           <div class="absolute top-1 right-1 flex gap-1 opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 transition-opacity">
             <button
@@ -508,6 +510,7 @@ const isBatchMode = () => (props.batchResults?.length ?? 0) > 0 || (props.batchP
       <button type="button" class="rounded-lg bg-violet-600 px-3 py-2 text-sm font-medium text-white cursor-pointer" @click="downloadImage(imageBase64, imageMimeType, imageIdentity, 'original')">Download original / stored file</button>
       <button type="button" class="rounded-lg border border-gray-400 px-3 py-2 text-sm cursor-pointer" @click="downloadImage(imageBase64, imageMimeType, imageIdentity, 'png')">PNG</button>
       <button type="button" class="rounded-lg border border-gray-400 px-3 py-2 text-sm cursor-pointer" @click="downloadImage(imageBase64, imageMimeType, imageIdentity, 'webp')">WebP</button>
+      <button type="button" class="rounded-lg border border-violet-500 px-3 py-2 text-sm text-violet-600 dark:text-violet-300" @click="emit('extractRegion',imageBase64,imageMimeType)">Extract Region</button>
       <p class="w-full text-xs text-gray-500 dark:text-gray-400">Original / stored: no conversion. Older history may contain compressed WebP only.</p>
     </div>
     <p v-if="downloadError" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ downloadError }}</p>
