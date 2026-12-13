@@ -148,10 +148,10 @@ export const useHistoryStore = defineStore('history', () => {
     const database = await init()
     // Preserve the generated output byte-for-byte. Older history records may
     // already contain a transcoded WebP; do not attempt to recreate lost originals.
-    // Keep PNG reference bytes for Nano Banana 3 so segmented assets survive reuse.
-    // Other models and non-PNG references retain existing storage compression.
+    // Keep PNG and JPEG reference bytes for Nano Banana 3, preserving alpha and avoiding repeat lossy encoding.
+    // Other models and formats retain existing storage compression.
     const inputs = await Promise.all(getHistoryInputImages(entry).map((image) =>
-      entry.config.provider === 'gemini' && entry.config.model === 'gemini-nano-banana-3' && image.mimeType === 'image/png'
+      entry.config.provider === 'gemini' && entry.config.model === 'gemini-nano-banana-3' && (image.mimeType === 'image/png' || image.mimeType === 'image/jpeg')
         ? { base64: image.base64, mimeType: image.mimeType }
         : toWebP(image.base64, image.mimeType)))
     const { inputImageBase64: _ib, inputImageMimeType: _im, ...rest } = entry
