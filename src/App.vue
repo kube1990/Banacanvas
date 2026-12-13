@@ -153,7 +153,7 @@ async function applyRegionEdit(payload: { annotated: string; instruction: string
 
 // Input images (for image-to-image, max 14)
 const inputImages = ref<InputImage[]>([])
-const referenceDiagnostics = computed(() => inputImages.value.map((img, index) => ({ reference: index + 1, currentBytes: referenceBytes(img.base64), mimeType: img.mimeType, ...getReferenceDiagnostic(img) })))
+const referenceDiagnostics = computed(() => inputImages.value.map((img, index) => ({ ...getReferenceDiagnostic(img), reference: index + 1, currentBytes: referenceBytes(img.base64), mimeType: img.mimeType })))
 const referenceTotalBytes = computed(() => referenceDiagnostics.value.reduce((sum, row) => sum + row.currentBytes, 0))
 const diagnosticsText = computed(() => JSON.stringify({ version: 'reference-timing-1600-v1', currentReferences: referenceDiagnostics.value, currentReferenceTotalBytes: referenceTotalBytes.value, latestBackgroundGeneration: generationTiming.value, note: 'POST time includes upload, network and server response; retrieval includes polling, sleep/background suspension and response processing. Current references may differ from the last generation.' }, null, 2))
 const diagnosticsCopied = ref(false)
