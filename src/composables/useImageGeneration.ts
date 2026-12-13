@@ -4,7 +4,7 @@ import { useGemini } from './useGemini'
 import { useOpenRouter } from './useOpenRouter'
 import { useVercelAI } from './useVercelAI'
 import { useI18n } from './useI18n'
-import { getHistoryImageIdentity, getImageDownloadName } from '../imageDownload'
+import { backfillHistoryDownloadNames, getHistoryImageIdentity, getImageDownloadName } from '../imageDownload'
 import type { BatchResultItem, GenerationConfig, HistoryEntry, ImageIdentity, InputImage, Provider, ToastType, UsageInfo } from '../types'
 
 export interface GenerationRequest {
@@ -241,7 +241,7 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
   /** Display one history entry as a single result, or several as a batch gallery. */
   function showHistoryEntries(entries: HistoryEntry[]) {
     clearResult()
-    const selected = entries
+    const selected = backfillHistoryDownloadNames(entries)
     if (selected.length === 1) {
       const [entry] = selected
       resultImage.value = entry.imageBase64
