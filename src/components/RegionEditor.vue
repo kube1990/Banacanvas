@@ -3,6 +3,7 @@ import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
 import type { InputImage } from '../types'
 import ReferenceUrlImport from './ReferenceUrlImport.vue'
 import { readReferenceBlob } from '../referenceUrl'
+import type { AssetInfo } from '../assetLibrary'
 
 const props = defineProps<{ source: { base64: string; mimeType: string } }>()
 const emit = defineEmits<{
@@ -18,13 +19,53 @@ const size = ref(35)
 const instruction = ref('')
 const references = ref<InputImage[]>([])
 const readingFiles = ref(false)
+const fileInput = ref<HTMLInputElement | null>(null)
+const referencePanelOpen = ref(false)
+const referenceMode = ref<'upload' | 'library' | 'url'>('upload')
+const assets = ref<AssetInfo[]>([])
+const assetSearch = ref('')
+const loadingAssets = ref(false)
+const assetError = ref('')
+const urlBusy = ref(false)
+let disposed = false
+const filteredAssets = computed(() => {
+  const q = assetSearch.value.trim().toLowerCase()
+  return assets.value.filter(a => !q || (a.name + ' ' + a.category).toLowerCase().includes(q))
+})
+async function showAssets() {
+  if (readingFiles.value || urlBusy.value || loadingAssets.value) return
+  referenceMode.value = 'library'
+  loadingAssets.value = true
+  assetError.value = ''
+  try {
+    const { listAssets } = await import('../assetLibrary')
+    const items = await listAssets()
+    if (!disposed) assets.value = items
+  } catch (e) {
+    if (!disposed) assetError.value = e instanceof Error ? e.message : String(e)
+  } finally { loadingAssets.value = false }
+}
+async function addAsset(id: string) {
+  if (readingFiles.value || urlBusy.value || references.value.length >= 12) return
+  readingFiles.value = true
+  assetError.value = ''
+  try {
+    const { loadAsset } = await import('../assetLibrary')
+    const input = await readReferenceBlob(await loadAsset(id))
+    if (!disposed) addReference(input)
+  } catch (e) {
+    if (!disposed) assetError.value = e instanceof Error ? e.message : String(e)
+  } finally { readingFiles.value = false }
+}
 function addReference(image: InputImage) {
-  if (references.value.length < 12) references.value = [...references.value, image]
+  if (!disposed && references.value.length < 12) references.value = [...references.value, image]
 }
 async function addReferenceFiles(e: Event) {
   const input = e.target as HTMLInputElement
   const files = Array.from(input.files ?? [])
   input.value = ''
+  if (!files.length || readingFiles.value || urlBusy.value) return
+  error.value = ''
   readingFiles.value = true
   try {
     for (const file of files.slice(0, 12 - references.value.length)) addReference(await readReferenceBlob(file))
@@ -37,7 +78,7 @@ const undone = ref<Stroke[]>([])
 const active = ref<Stroke | null>(null)
 let pointerId: number | null = null
 const sourceUrl = computed(() => 'data:' + props.source.mimeType + ';base64,' + props.source.base64)
-const canApply = computed(() => ready.value && !readingFiles.value && !active.value && strokes.value.some(s => s.tool !== 'eraser') && !!instruction.value.trim())
+const canApply = computed(() => ready.value && !readingFiles.value && !urlBusy.value && !active.value && strokes.value.some(s => s.tool !== 'eraser') && !!instruction.value.trim())
 
 function initialize() {
   if (!image.value || !overlay.value || !image.value.naturalWidth) return
@@ -136,7 +177,7 @@ function apply() {
 }
 function onKey(e: KeyboardEvent) { if (e.key === 'Escape') { e.stopPropagation(); emit('close') } }
 onMounted(() => { document.addEventListener('keydown',onKey,true); if (image.value?.complete) initialize() })
-onBeforeUnmount(() => document.removeEventListener('keydown',onKey,true))
+onBeforeUnmount(() => { disposed = true; document.removeEventListener('keydown',onKey,true) })
 </script>
 
 <template>
@@ -170,8 +211,35 @@ onBeforeUnmount(() => document.removeEventListener('keydown',onKey,true))
               <button type="button" class="absolute right-0 top-0 rounded bg-gray-900 px-1 text-white" aria-label="Remove reference" @click="references = references.filter(r => r.id !== item.id)">×</button>
             </div>
           </div>
-          <input v-if="references.length < 12" type="file" accept="image/jpeg,image/png,image/webp" multiple class="mt-2 w-full text-xs" :disabled="readingFiles" @change="addReferenceFiles" />
-          <ReferenceUrlImport v-if="references.length < 12" :disabled="readingFiles" @add="addReference" />
+          <div v-if="references.length < 12" class="mt-2">
+            <button type="button" class="w-full rounded bg-gray-700 px-3 py-2 text-sm font-medium" :aria-expanded="referencePanelOpen" :disabled="readingFiles || urlBusy" @click="referencePanelOpen = !referencePanelOpen">+ Add Reference {{ referencePanelOpen ? '▴' : '▾' }}</button>
+            <div v-if="referencePanelOpen" class="mt-2 space-y-2">
+              <div class="flex gap-1 text-xs">
+                <button type="button" class="flex-1 rounded px-2 py-2" :class="referenceMode === 'upload' ? 'bg-violet-600' : 'bg-gray-700'" :disabled="readingFiles || urlBusy" @click="referenceMode = 'upload'">Upload</button>
+                <button type="button" class="flex-1 rounded px-2 py-2" :class="referenceMode === 'library' ? 'bg-violet-600' : 'bg-gray-700'" :disabled="readingFiles || urlBusy || loadingAssets" @click="showAssets">Asset Library</button>
+                <button type="button" class="flex-1 rounded px-2 py-2" :class="referenceMode === 'url' ? 'bg-violet-600' : 'bg-gray-700'" :disabled="readingFiles || urlBusy" @click="referenceMode = 'url'">URL</button>
+              </div>
+              <div v-if="referenceMode === 'upload'">
+                <input ref="fileInput" type="file" accept="image/jpeg,image/png,image/webp" multiple class="hidden" :disabled="readingFiles" @change="addReferenceFiles" />
+                <button type="button" class="w-full rounded border border-gray-500 px-3 py-3 text-sm disabled:opacity-40" :disabled="readingFiles" @click="fileInput?.click()">{{ readingFiles ? 'Reading…' : 'Choose images from device' }}</button>
+              </div>
+              <div v-else-if="referenceMode === 'library'" class="space-y-2">
+                <input v-model="assetSearch" type="search" placeholder="Search saved assets" aria-label="Search saved assets" class="w-full rounded border border-gray-600 bg-gray-800 px-2 py-2 text-sm" />
+                <p v-if="loadingAssets" class="text-xs text-gray-400">Loading library…</p>
+                <p v-else-if="!filteredAssets.length && !assetError" class="text-xs text-gray-400">No matching assets on this browser and site.</p>
+                <div v-else class="grid max-h-52 grid-cols-2 gap-2 overflow-y-auto sm:grid-cols-3">
+                  <button v-for="asset in filteredAssets" :key="asset.id" type="button" class="min-w-0 rounded border border-gray-700 bg-gray-800 p-2 text-left disabled:opacity-40" :disabled="readingFiles || asset.size > 4000000" @click="addAsset(asset.id)">
+                    <img :src="asset.thumbnail" :alt="asset.name" loading="lazy" class="h-16 w-full object-contain" />
+                    <span class="mt-1 block truncate text-xs">{{ asset.name }}</span>
+                    <span class="block truncate text-[10px] text-gray-400">{{ asset.size > 4000000 ? 'Exceeds 4 MB limit' : asset.category }}</span>
+                  </button>
+                </div>
+                <p v-if="assetError" role="alert" class="text-xs text-red-300">{{ assetError }}</p>
+              </div>
+              <ReferenceUrlImport v-else :disabled="readingFiles" @add="addReference" @busy="urlBusy = $event" />
+              <p class="text-xs text-gray-400">JPEG, PNG or WebP · up to 4 MB each. PNG transparency is preserved.</p>
+            </div>
+          </div>
         </div>
         <textarea v-model="instruction" rows="3" placeholder="Describe the change to the marked area..." class="w-full rounded-lg border border-gray-600 bg-gray-800 p-3 text-sm" />
         <p v-if="error" role="alert" class="text-sm text-red-300">{{ error }}</p>
