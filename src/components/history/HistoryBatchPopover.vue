@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { nextTick, onMounted, onUnmounted, shallowRef, useTemplateRef, watch } from 'vue'
 import { Dialog, DialogPanel } from '@headlessui/vue'
-import type { HistorySummary, HistoryGroup } from '../../types'
+import type { HistoryEntry, HistoryGroup } from '../../types'
 import HistoryBatchContent from './HistoryBatchContent.vue'
 
-const props = defineProps<{ group: HistoryGroup<HistorySummary>; anchor: HTMLButtonElement; id: string }>()
-const emit = defineEmits<{ close: [restoreFocus: boolean]; select: [entry: HistorySummary] }>()
+const props = defineProps<{ group: HistoryGroup; anchor: HTMLButtonElement; id: string }>()
+const emit = defineEmits<{ close: [restoreFocus: boolean]; select: [entry: HistoryEntry] }>()
 const panel = useTemplateRef<HTMLElement>('panel')
 const isMobile = window.matchMedia('(max-width: 639px)').matches
 const position = shallowRef({ top: '0px', left: '0px', width: '0px' })
