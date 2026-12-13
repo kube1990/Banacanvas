@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, useId } from 'vue'
-import type { HistoryEntry, HistoryGroup, HistoryViewMode } from '../../types'
+import HistoryThumbnail from './HistoryThumbnail.vue'
+import type { HistoryGroup, HistoryViewMode } from '../../types'
 import { useI18n } from '../../composables/useI18n'
 import { AVAILABLE_MODELS } from '../../config/models'
 
@@ -26,9 +27,6 @@ const modelName = computed(() => {
 const selectionLabel = computed(() => props.group.entries.length > 1
   ? t('batchGroupTooltip').replace('{count}', String(props.group.entries.length))
   : entry.value.prompt)
-function thumbUrl(image: HistoryEntry) {
-  return `data:${image.imageMimeType};base64,${image.imageBase64}`
-}
 function toggleBatch(event: MouseEvent) {
   emit('toggle', props.group, event.currentTarget as HTMLButtonElement, expansionId)
 }
@@ -45,8 +43,8 @@ function toggleBatch(event: MouseEvent) {
       @click="emit('selectGroup', group)"
     >
       <div class="relative" :class="viewMode === 'list' ? 'shrink-0' : ''">
-        <img
-          :src="thumbUrl(entry)" :alt="entry.prompt" loading="lazy"
+        <HistoryThumbnail
+          :base64="entry.imageBase64" :mime-type="entry.imageMimeType" :alt="entry.prompt"
           class="object-cover object-center"
           :class="viewMode === 'list' ? (fullPage ? 'w-20 h-20 rounded' : 'w-12 h-12 rounded') : viewMode === 'grid' ? 'w-full aspect-16/9' : 'w-full'"
         />
