@@ -155,7 +155,27 @@ async function applyRegionEdit(payload: { annotated: string; instruction: string
 const inputImages = ref<InputImage[]>([])
 const referenceDiagnostics = computed(() => inputImages.value.map((img, index) => ({ ...getReferenceDiagnostic(img), reference: index + 1, currentBytes: referenceBytes(img.base64), mimeType: img.mimeType })))
 const referenceTotalBytes = computed(() => referenceDiagnostics.value.reduce((sum, row) => sum + row.currentBytes, 0))
-const diagnosticsText = computed(() => JSON.stringify({ version: 'reference-timing-1600-v1', currentReferences: referenceDiagnostics.value, currentReferenceTotalBytes: referenceTotalBytes.value, latestBackgroundGeneration: generationTiming.value, note: 'POST time includes upload, network and server response; retrieval includes polling, sleep/background suspension and response processing. Current references may differ from the last generation.' }, null, 2))
+const diagnosticsText = computed(() => JSON.stringify({ version: 'reference-timing-1600-clock-v2', currentReferences: referenceDiagnostics.value, currentReferenceTotalBytes: referenceTotalBytes.value, latestBackgroundGeneration: generationTiming.value, note: 'POST time includes upload, network and server response; retrieval includes polling, sleep/background suspension and response processing. Current references may differ from the last generation.' }, null, 2))
+const generationClockNow = ref(Date.now())
+const generationClockActive = computed(() => typeof generationTiming.value.startedAtEpochMs === 'number' && generationTiming.value.attemptEndedAtEpochMs === undefined)
+watch(generationClockActive, (active, _previous, onCleanup) => {
+  generationClockNow.value = Date.now()
+  if (!active) return
+  const timer = window.setInterval(() => { generationClockNow.value = Date.now() }, 250)
+  onCleanup(() => window.clearInterval(timer))
+}, { immediate: true })
+const generationClockElapsed = computed(() => {
+  const start = generationTiming.value.startedAtEpochMs
+  if (typeof start !== 'number') return undefined
+  const stopped = generationTiming.value.attemptElapsedMs
+  return typeof stopped === 'number' ? stopped : Math.max(0, generationClockNow.value - start)
+})
+function formatGenerationClock(ms: unknown) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return '—'
+  const seconds = Math.max(0, Math.floor(ms / 1000))
+  const minutes = Math.floor(seconds / 60)
+  return String(minutes).padStart(2, '0') + ':' + String(seconds % 60).padStart(2, '0')
+}
 const diagnosticsCopied = ref(false)
 async function copyDiagnostics() {
   try { await navigator.clipboard.writeText(diagnosticsText.value); diagnosticsCopied.value = true; setTimeout(() => { diagnosticsCopied.value = false }, 2000) }
@@ -354,6 +374,7 @@ function handleHistoryKeydown(event: KeyboardEvent) {
 }
 
 function checkBackgroundOnReturn() {
+  generationClockNow.value = Date.now()
   if (document.visibilityState !== 'hidden') void recoverBackgroundJobs()
 }
 watch(() => apiKeyStore.geminiKey, () => { checkBackgroundOnReturn() })
@@ -587,6 +608,22 @@ function handleHistorySelect(entry: HistoryEntry) {
           />
         </div>
 
+        <div v-if="generationClockElapsed !== undefined" class="mb-3 rounded-lg border border-gray-200 dark:border-gray-700 p-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p class="text-xs text-gray-500 dark:text-gray-400">{{ generationClockActive ? 'Generation elapsed' : 'Last generation attempt' }}</p>
+              <p class="font-mono text-2xl font-semibold tabular-nums" role="timer" aria-live="off">{{ formatGenerationClock(generationClockElapsed) }}</p>
+              <p class="text-xs text-gray-500 dark:text-gray-400">{{ generationTiming.outcome }}</p>
+            </div>
+            <button type="button" class="rounded-md border border-gray-300 dark:border-gray-600 px-3 py-2 text-xs" @click="copyDiagnostics">{{ diagnosticsCopied ? 'Copied' : 'Copy Diagnostics' }}</button>
+          </div>
+          <div class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-gray-500 dark:text-gray-400">
+            <span v-if="generationTiming.readyToMinimizeMs !== undefined">Task saved: {{ (Number(generationTiming.readyToMinimizeMs) / 1000).toFixed(2) }} s</span>
+            <span v-if="generationTiming.imageReceivedMs !== undefined">Image received: {{ (Number(generationTiming.imageReceivedMs) / 1000).toFixed(2) }} s</span>
+            <span v-if="generationTiming.historySaveMs !== undefined">History save: {{ (Number(generationTiming.historySaveMs) / 1000).toFixed(2) }} s</span>
+          </div>
+          <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">Elapsed includes time in the background and local saving; not pure model inference time.</p>
+        </div>
         <details v-if="inputImages.length || Object.keys(generationTiming).length" class="mb-3 rounded-lg border border-gray-200 dark:border-gray-700 p-3 text-xs">
           <summary class="cursor-pointer font-medium">Generation &amp; Reference Diagnostics · {{ (referenceTotalBytes / 1000000).toFixed(2) }} MB</summary>
           <div class="mt-2 flex flex-wrap gap-2 items-center">
