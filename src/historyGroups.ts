@@ -1,12 +1,15 @@
 import { getHistoryInputImages } from './historyImages'
-import type { HistoryEntry, HistoryGroup } from './types'
+import type { HistoryRecord, HistoryGroup } from './types'
 
 /** Legacy entries without batch metadata use this time window and identical inputs. */
 export const BATCH_WINDOW_MS = 60_000
 
 /** Whether two history entries look like members of the same batch run. */
-export function canGroup(a: HistoryEntry, b: HistoryEntry): boolean {
+export function canGroup(a: HistoryRecord, b: HistoryRecord): boolean {
   if (a.batch || b.batch) return !!a.batch && !!b.batch && a.batch.id === b.batch.id
+  if (!('imageBase64' in a) || !('imageBase64' in b)) {
+    return !('imageBase64' in a) && !('imageBase64' in b) && !!a.legacyGroup && a.legacyGroup === b.legacyGroup
+  }
   if (a.prompt !== b.prompt || a.config.model !== b.config.model) return false
   if ((a.config.provider ?? 'gemini') !== (b.config.provider ?? 'gemini')) return false
   if ((a.config.aspectRatio ?? '') !== (b.config.aspectRatio ?? '')) return false
@@ -24,9 +27,9 @@ export function canGroup(a: HistoryEntry, b: HistoryEntry): boolean {
  * Group newest-first history entries by saved batch ID. Legacy entries are compared
  * with the last entry of the current group, so a long run can span multiple windows.
  */
-export function groupHistoryEntries(entries: readonly HistoryEntry[], groupBatches: boolean): HistoryGroup[] {
-  const groups: HistoryGroup[] = []
-  const knownBatches = new Map<string, HistoryGroup>()
+export function groupHistoryEntries<T extends HistoryRecord>(entries: readonly T[], groupBatches: boolean): HistoryGroup<T>[] {
+  const groups: HistoryGroup<T>[] = []
+  const knownBatches = new Map<string, HistoryGroup<T>>()
   for (const entry of entries) {
     const knownBatch = groupBatches && entry.batch ? knownBatches.get(entry.batch.id) : undefined
     if (knownBatch) {
