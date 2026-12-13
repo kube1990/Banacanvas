@@ -32,6 +32,7 @@ const prompt = defineModel<string>('prompt', { default: '' })
 const selectedModel = defineModel<ModelOption>('model', { required: true })
 const selectedProvider = defineModel<Provider>('provider', { required: true })
 const inputImages = defineModel<InputImage[]>('inputImages', { default: () => [] })
+const autoResizeUploads = defineModel<boolean>('autoResizeUploads', { default: true })
 
 const emit = defineEmits<{
   (e: 'generate'): void
@@ -373,6 +374,10 @@ function onThumbDragEnd() {
         <span aria-hidden="true" class="h-4 w-4 animate-spin rounded-full border-2 border-current border-r-transparent"></span>
         Preparing reference images…
       </p>
+      <label v-if="canAddMore" class="mb-2 flex items-start gap-2 text-xs text-gray-600 dark:text-gray-300">
+        <input v-model="autoResizeUploads" type="checkbox" class="mt-0.5 accent-violet-600" :disabled="importingReferences" />
+        <span>Auto-resize uploaded PNGs to 2000 px<br /><span class="text-gray-500 dark:text-gray-400">Keeps PNG, aspect ratio and your original file on the device.</span></span>
+      </label>
       <!-- Upload zone -->
       <div
         v-if="canAddMore"
