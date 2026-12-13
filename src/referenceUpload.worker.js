@@ -16,11 +16,12 @@ self.onmessage = async ({ data }) => {
     const bitmap = await createImageBitmap(original)
     timings.decodeMs = performance.now() - start
     try {
-      let width = bitmap.width, height = bitmap.height, payload = original
+      const originalWidth = bitmap.width, originalHeight = bitmap.height
+      let width = originalWidth, height = originalHeight, payload = original
       let display = bitmap
       start = performance.now()
-      if (file && autoResizePng && file.type === 'image/png' && Math.max(width, height) > 2000) {
-        const scale = 2000 / Math.max(width, height)
+      if (file && autoResizePng && file.type === 'image/png' && Math.max(width, height) > 1600) {
+        const scale = 1600 / Math.max(width, height)
         width = Math.max(1, Math.floor(width * scale))
         height = Math.max(1, Math.floor(height * scale))
         const resized = new OffscreenCanvas(width, height)
@@ -45,7 +46,7 @@ self.onmessage = async ({ data }) => {
       ctx.drawImage(display, 0, 0, canvas.width, canvas.height)
       const thumbnail = await readDataUrl(await canvas.convertToBlob({ type: 'image/png' }))
       timings.thumbnailMs = performance.now() - start
-      self.postMessage({ id, base64: raw?.slice(raw.indexOf(',') + 1), preview: { width, height, thumbnail }, timings })
+      self.postMessage({ id, base64: raw?.slice(raw.indexOf(',') + 1), preview: { width, height, thumbnail }, timings, originalWidth, originalHeight, outputBytes: payload.size })
     } finally { bitmap.close() }
   } catch (error) { self.postMessage({ id, error: String(error) }) }
 }
