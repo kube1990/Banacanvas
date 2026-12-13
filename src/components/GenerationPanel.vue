@@ -39,6 +39,7 @@ const emit = defineEmits<{
   (e: 'providerChange', provider: Provider): void
   (e: 'openModelCatalog'): void
   (e: 'firstImageAdded', id: string): void
+  (e: 'referenceTools', image: InputImage): void
   (e: 'toast', message: string, type: 'error' | 'info'): void
 }>()
 
@@ -371,18 +372,21 @@ function onThumbDragEnd() {
             dropIdx === idx && dragIdx !== null && dragIdx !== idx ? 'border-violet-500' : 'border-transparent',
           ]"
         >
-          <img
-            :src="`data:${img.mimeType};base64,${img.base64}`"
-            class="w-full h-full object-cover"
-            draggable="false"
-          />
+          <button type="button" class="block h-full w-full cursor-pointer focus-visible:outline-2 focus-visible:outline-violet-500" :disabled="loading || referenceImagesBusy || resizingIds.has(img.id)" :aria-label="'Open tools for reference ' + (idx + 1)" title="Reference image tools" @click="emit('referenceTools', img)">
+            <img
+              :src="`data:${img.mimeType};base64,${img.base64}`"
+              class="w-full h-full object-cover"
+              alt=""
+              draggable="false"
+            />
+          </button>
           <button
             @click.stop="removeImage(img.id)"
             class="absolute -top-0.5 -right-0.5 w-4 h-4 bg-red-500 text-white rounded-full text-[10px] leading-none flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
           >
             ×
           </button>
-          <span class="absolute bottom-0 left-0 w-full bg-black/50 text-white text-[9px] text-center leading-tight">
+          <span class="pointer-events-none absolute bottom-0 left-0 w-full bg-black/50 text-white text-[9px] text-center leading-tight">
             {{ idx + 1 }}
           </span>
           <div v-if="resizingIds.has(img.id)" class="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/50" role="status" :aria-label="t('referenceImageResizing')">
