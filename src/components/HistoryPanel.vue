@@ -2,7 +2,7 @@
 import { computed, ref, shallowRef, watch, onMounted, onUnmounted } from 'vue'
 import { useHistoryStore } from '../stores/history'
 import { groupHistoryEntries } from '../historyGroups'
-import type { HistoryEntry, HistoryGroup, HistorySummary } from '../types'
+import type { HistoryEntry, HistoryGroup } from '../types'
 import { useI18n } from '../composables/useI18n'
 import { useHistoryPreferences } from '../composables/useHistoryPreferences'
 import HistoryGroupCard from './history/HistoryGroupCard.vue'
@@ -102,12 +102,12 @@ const waterfallColCount = computed(() => props.fullPage
   ? Math.max(1, Math.min(6, Math.floor((containerWidth.value + 16) / 220)))
   : containerWidth.value >= 400 ? 3 : 2)
 const waterfallColumns = computed(() => {
-  const cols: HistoryGroup<HistorySummary>[][] = Array.from({ length: waterfallColCount.value }, () => [])
+  const cols: HistoryGroup[][] = Array.from({ length: waterfallColCount.value }, () => [])
   visibleGroups.value.forEach((group, i) => cols[i % waterfallColCount.value].push(group))
   return cols
 })
 
-const historyGroups = computed<HistoryGroup<HistorySummary>[]>(() => groupHistoryEntries(historyStore.entries, groupBatches.value))
+const historyGroups = computed<HistoryGroup[]>(() => groupHistoryEntries(historyStore.entries, groupBatches.value))
 const pageSize = 20
 const page = ref(0)
 const pageCount = computed(() => Math.max(1, Math.ceil(historyGroups.value.length / pageSize)))
@@ -125,7 +125,7 @@ function closeBatch(restoreFocus = false) {
   openBatch.value = null
   if (restoreFocus && props.active && anchor?.isConnected) anchor.focus({ preventScroll: true })
 }
-function toggleGroup(group: HistoryGroup<HistorySummary>, anchor: HTMLButtonElement, id: string) {
+function toggleGroup(group: HistoryGroup, anchor: HTMLButtonElement, id: string) {
   if (openBatch.value?.key === group.key) closeBatch()
   else openBatch.value = { key: group.key, anchor, id }
 }
@@ -133,33 +133,15 @@ watch(activeGroup, (group) => {
   if (!group || group.entries.length < 2) closeBatch()
 })
 watch([viewMode, () => props.fullPage, () => props.active], () => closeBatch())
-const opening = ref(false)
-async function openOriginals(summaries: HistorySummary[]) {
-  if (opening.value || !props.active) return
-  opening.value = true
-  const originalPage = page.value
-  try {
-    const originals: HistoryEntry[] = []
-    for (const summary of summaries) {
-      originals.push(await historyStore.getEntry(summary.id))
-      if (!props.active || page.value !== originalPage) return
-    }
-    closeBatch()
-    if (originals.length === 1) emit('select', originals[0]!)
-    else emit('selectBatch', originals)
-  } catch (error) {
-    emit('toast', error instanceof Error ? error.message : String(error), 'error')
-  } finally { opening.value = false }
+function handleBatchImageSelect(entry: HistoryEntry) {
+  closeBatch()
+  emit('select', entry)
 }
-function handleBatchImageSelect(entry: HistorySummary) {
-  void openOriginals([entry])
+function handleSelectGroup(group: HistoryGroup) {
+  if (group.entries.length === 1) emit('select', group.entries[0])
+  else emit('selectBatch', group.ordered)
 }
-function handleSelectGroup(group: HistoryGroup<HistorySummary>) {
-  // Large legacy groups can contain dozens of originals. Open a single image
-  // instead; all members remain selectable through the existing expand control.
-  void openOriginals(group.ordered.length > 4 ? [group.representative] : group.ordered)
-}
-async function handleRemoveGroup(group: HistoryGroup<HistorySummary>) {
+async function handleRemoveGroup(group: HistoryGroup) {
   try {
     await historyStore.removeEntries(group.entries.map((entry) => entry.id))
   } catch (e: unknown) {
@@ -335,7 +317,7 @@ async function confirmImport(mode: 'merge' | 'overwrite') {
     </div>
     <div v-if="active && historyStore.ready && historyStore.entries.length" class="mb-2 flex shrink-0 flex-wrap items-center justify-between gap-2 text-xs">
       <button type="button" :disabled="page === 0 || exporting" class="rounded border px-3 py-2 disabled:opacity-40" @click="changePage(page - 1)">← Previous</button>
-      <span>{{ opening ? "Opening original…" : "Page " + (page + 1) + " / " + pageCount }}</span>
+      <span>Page {{ page + 1 }} / {{ pageCount }}</span>
       <button type="button" :disabled="page >= pageCount - 1 || exporting" class="rounded border px-3 py-2 disabled:opacity-40" @click="changePage(page + 1)">Next →</button>
       <button type="button" :disabled="exporting || clearing" class="w-full rounded border border-violet-500 px-3 py-2 text-violet-600 dark:text-violet-400 disabled:opacity-40" @click="handleExport(true)">Export this page · ZIP</button>
     </div>
