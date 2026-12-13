@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, useTemplateRef } from 'vue'
+import HistoryThumbnail from './HistoryThumbnail.vue'
 import { DialogTitle } from '@headlessui/vue'
 import type { HistoryEntry, HistoryGroup } from '../../types'
 import { useI18n } from '../../composables/useI18n'
@@ -35,7 +36,7 @@ function focusImage(direction: number, event: KeyboardEvent) {
   <div ref="grid" class="grid grid-cols-3 gap-3 px-4 pt-1 pb-4" @keydown.left.prevent="focusImage(-1, $event)" @keydown.right.prevent="focusImage(1, $event)" @keydown.up.prevent="focusImage(-3, $event)" @keydown.down.prevent="focusImage(3, $event)">
     <button v-for="(image, index) in group.ordered" :key="image.id" data-batch-image type="button" class="group/image min-w-0 text-left cursor-pointer rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-500" :aria-label="t('viewBatchImage').replace('{index}', String(index + 1)).replace('{count}', String(group.entries.length))" @click="emit('select', image)">
       <div class="rounded-lg overflow-hidden bg-gray-100 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 group-hover/image:border-violet-400 transition-colors">
-        <img :src="`data:${image.imageMimeType};base64,${image.imageBase64}`" :alt="image.prompt" class="w-full aspect-square max-h-[28dvh] object-contain" loading="lazy" />
+        <HistoryThumbnail :base64="image.imageBase64" :mime-type="image.imageMimeType" :alt="image.prompt" class="w-full aspect-square max-h-[28dvh] object-contain" />
       </div>
     </button>
   </div>
