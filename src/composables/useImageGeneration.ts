@@ -50,6 +50,30 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
   function measure(name: string, value: number | string) {
     generationTiming.value = { ...generationTiming.value, [name]: typeof value === 'number' ? Math.round(value) : value }
   }
+  // Epoch timestamps let the visible clock include Android suspension and page recovery.
+  function stopTimer() {
+    const start = generationTiming.value.startedAtEpochMs
+    if (typeof start !== 'number' || generationTiming.value.attemptEndedAtEpochMs !== undefined) return
+    const end = Date.now()
+    generationTiming.value = { ...generationTiming.value, attemptEndedAtEpochMs: end, attemptElapsedMs: Math.max(0, end - start) }
+  }
+  const timingKey = (id: string) => 'banacanvas-background-clock:' + id
+  function saveAcceptedClock(id: string) {
+    try { localStorage.setItem(timingKey(id), JSON.stringify(generationTiming.value)) } catch { /* Optional timing only; task already saved in IndexedDB. */ }
+  }
+  function loadAcceptedClock(id: string): Record<string, number | string> {
+    try {
+      const raw = JSON.parse(localStorage.getItem(timingKey(id)) ?? '{}')
+      const safe: Record<string, number | string> = {}
+      for (const name of ['readyToMinimizeMs', 'persistAcceptedJobMs']) {
+        if (typeof raw?.[name] === 'number' && Number.isFinite(raw[name]) && raw[name] >= 0) safe[name] = raw[name]
+      }
+      return safe
+    } catch { return {} }
+  }
+  function clearAcceptedClock(id: string) {
+    try { localStorage.removeItem(timingKey(id)) } catch { /* Optional timing only. */ }
+  }
   let backgroundController: AbortController | undefined
   let activeBackground: BackgroundJob | undefined
   let activeKey = ''
@@ -154,12 +178,22 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
   async function generate(request: GenerationRequest) {
     clearResult()
     userCancelled = false
-    generationTiming.value = {}
+    generationTiming.value = {
+      startedAtEpochMs: Date.now(), model: request.config.model, provider: request.config.provider,
+      referenceCount: request.inputImages.length,
+      referenceBase64Chars: request.inputImages.reduce((sum, img) => sum + img.base64.length, 0),
+      outcome: 'starting',
+    }
     const batchSize = request.config.batchSize ?? 1
-    if (batchSize <= 1 && request.config.provider === 'gemini' && request.config.model === GEMINI_NANO_BANANA_3_MODEL) {
-      await runBackground(request)
-    } else if (batchSize <= 1) await runSingle(request)
-    else await runBatch(request, batchSize)
+    try {
+      if (batchSize <= 1 && request.config.provider === 'gemini' && request.config.model === GEMINI_NANO_BANANA_3_MODEL) {
+        await runBackground(request)
+      } else if (batchSize <= 1) await runSingle(request)
+      else await runBatch(request, batchSize)
+    } finally {
+      if (userCancelled && generationTiming.value.outcome !== 'completed') measure('outcome', 'cancelled or detached locally')
+      stopTimer()
+    }
   }
 
   async function finishBackground(job: BackgroundJob, key: string, signal: AbortSignal) {
@@ -169,6 +203,7 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
       backgroundStatus.value = 'Connection interrupted — reconnecting to the saved task…'
     })
     measure('retrievalWallMs', performance.now() - retrievalStart)
+    measure('imageReceivedMs', Math.max(0, Date.now() - job.timestamp))
     const identity = {
       id: job.id, timestamp: job.timestamp,
       batch: { id: job.id, timestamp: job.timestamp, sequence: 1 },
@@ -189,6 +224,7 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
     measure('outcome', saved ? 'completed' : 'history save failed')
     if (saved) {
       await removeBackgroundJob(job.id)
+      clearAcceptedClock(job.id)
       backgroundStatus.value = 'Generation completed — saved to History.'
       toast(backgroundStatus.value, 'success')
       try { notify(true) } catch { /* Notification must not affect saved result. */ }
@@ -207,12 +243,12 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
     let submitted = false
     let idPersisted = false
     const startup = performance.now()
-    generationTiming.value = { route: 'Interactions API (background)', model: request.config.model, referenceCount: request.inputImages.length, referenceBase64Chars: request.inputImages.reduce((sum, img) => sum + img.base64.length, 0), outcome: 'submitting' }
+    generationTiming.value = { ...generationTiming.value, route: 'Interactions API (background)', model: request.config.model, referenceCount: request.inputImages.length, referenceBase64Chars: request.inputImages.reduce((sum, img) => sum + img.base64.length, 0), outcome: 'submitting' }
     try {
       if (!/^[\x21-\x7E]+$/.test(key)) throw new BackgroundCreateRejected('Invalid Gemini API key. No request sent.')
       const prepareStart = performance.now()
       job = {
-        id: crypto.randomUUID(), timestamp: Date.now(), prompt: request.prompt,
+        id: crypto.randomUUID(), timestamp: Number(generationTiming.value.startedAtEpochMs), prompt: request.prompt,
         config: { ...request.config }, inputImages: request.inputImages.map(image => ({ ...image })),
         keyFingerprint: await fingerprintKey(key), phase: 'submitting',
       }
@@ -233,6 +269,7 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
       measure('readyToMinimizeMs', performance.now() - startup)
       measure('outcome', 'accepted')
       idPersisted = true
+      saveAcceptedClock(job.id)
       backgroundStatus.value = 'Generation created — task ID saved. You can minimize Chrome.'
       toast(backgroundStatus.value, 'success')
       await finishBackground(job, key, controller.signal)
@@ -279,6 +316,7 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
         if (controller.signal.aborted) break
         if (historyStore.entries.some(entry => entry.id === job.id)) {
           await removeBackgroundJob(job.id)
+          clearAcceptedClock(job.id)
           continue
         }
         if (!job.interactionId) {
@@ -286,7 +324,7 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
           continue
         }
         activeBackground = job
-        generationTiming.value = { ...(job.timing ?? {}), route: 'Interactions API (recovered)', model: job.config.model, referenceCount: job.inputImages.length, referenceBase64Chars: job.inputImages.reduce((sum, img) => sum + img.base64.length, 0), outcome: 'recovering' }
+        generationTiming.value = { ...(job.timing ?? {}), ...loadAcceptedClock(job.id), startedAtEpochMs: job.timestamp, route: 'Interactions API (recovered)', model: job.config.model, referenceCount: job.inputImages.length, referenceBase64Chars: job.inputImages.reduce((sum, img) => sum + img.base64.length, 0), outcome: 'recovering' }
         backgroundStatus.value = 'Recovering saved generation…'
         errorMessage.value = null
         try {
@@ -299,6 +337,9 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
           } else if (!controller.signal.aborted) {
             backgroundStatus.value = 'Saved generation could not be retrieved yet. Will check again on return.'
           }
+          measure('outcome', error instanceof BackgroundTerminalError ? 'terminal error' : 'retrieval interrupted')
+        } finally {
+          stopTimer()
         }
       }
     } catch {
@@ -314,6 +355,8 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
 
   async function runSingle(request: GenerationRequest) {
     singleRunning.value = true
+    measure('route', 'single request')
+    measure('outcome', 'running')
     const api = providers[request.config.provider]
     try {
       const startTime = performance.now()
@@ -321,6 +364,8 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
         ? await api.editImage(request.inputImages, request.prompt, request.config)
         : await api.generateImage(request.prompt, request.config)
       const elapsedMs = Math.round(performance.now() - startTime)
+      measure('apiWallMs', elapsedMs)
+      measure('imageReceivedMs', Math.max(0, Date.now() - Number(generationTiming.value.startedAtEpochMs)))
 
       resultImage.value = result.imageBase64
       const timestamp = Date.now()
@@ -337,13 +382,17 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
         ? { ...result.usage, elapsedMs }
         : { promptTokenCount: 0, candidatesTokenCount: 0, thoughtsTokenCount: 0, totalTokenCount: 0, elapsedMs }
 
-      await saveToHistory(request, result, identity)
+      const saveStart = performance.now()
+      const saved = await saveToHistory(request, result, identity)
+      measure('historySaveMs', performance.now() - saveStart)
+      measure('outcome', saved ? 'completed' : 'history save failed')
 
       if (userCancelled) return
       toast(historySaveError.value ?? t('imageGenerated'), historySaveError.value ? 'info' : 'success')
       notify(true)
     } catch (e: unknown) {
       if (userCancelled) return
+      measure('outcome', 'error')
       const msg = e instanceof Error ? e.message : String(e)
       errorMessage.value = msg
       toast(msg, 'error')
@@ -356,6 +405,8 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
   async function runBatch(request: GenerationRequest, batchSize: number) {
     const api = providers[request.config.provider]
     batchLoading.value = true
+    measure('route', 'batch request')
+    measure('outcome', 'running')
     batchProgress.value = { current: 0, total: batchSize }
     batchControllers = []
     const startTime = performance.now()
@@ -402,6 +453,8 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
       if (userCancelled) return
 
       const successCount = batchResults.value.filter((r) => r.imageBase64).length
+      measure('successfulImages', successCount)
+      measure('outcome', historySaveError.value ? 'history save failed' : successCount === batchSize ? 'completed' : successCount > 0 ? 'partial' : 'error')
       const message = t('batchComplete').replace('{success}', String(successCount)).replace('{total}', String(batchSize))
       if (historySaveError.value) toast(historySaveError.value, 'error')
       if (successCount === batchSize) {
