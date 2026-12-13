@@ -620,6 +620,8 @@ function handleHistorySelect(entry: HistoryEntry) {
       <a href="https://tailwindcss.com/" target="_blank" rel="noopener noreferrer" class="text-violet-500 hover:text-violet-600 dark:text-violet-400 dark:hover:text-violet-300">Tailwind CSS</a>
       ·
       <a href="https://headlessui.com/" target="_blank" rel="noopener noreferrer" class="text-violet-500 hover:text-violet-600 dark:text-violet-400 dark:hover:text-violet-300">Headless UI</a>
+      ·
+      <a href="./project-knowledge.html" target="_blank" rel="noopener noreferrer" class="font-medium text-violet-500 hover:text-violet-600 dark:text-violet-400 dark:hover:text-violet-300">Project Knowledge</a>
     </footer>
 
     <Teleport to="body">
