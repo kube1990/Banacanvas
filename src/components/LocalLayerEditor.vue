@@ -5,6 +5,7 @@ import { cleanAlpha, alphaBounds } from '../localImageLayers'
 import LocalFullscreenPreview from './LocalFullscreenPreview.vue'
 import AssetLibraryPanel from './AssetLibraryPanel.vue'
 import LocalMaskEditor from './LocalMaskEditor.vue'
+import type { MaskPlacement } from '../maskPlacement'
 import { maskCanvas, exportEditMask, type MaskStroke } from '../localMasks'
 import { readLastProject, saveLastProject, exportProject, importProject, downloadWorkspaceFile, type WorkspaceProject } from '../workspaceProject'
 
@@ -33,6 +34,8 @@ function getLibraryLayer(): Promise<Blob> {
 }
 const fullscreenOpen = ref(false)
 const maskEditor = ref<'overlay'|'base'|null>(null)
+const sourceCrop=shallowRef({x:0,y:0,width:1,height:1})
+const maskPlacement=computed<MaskPlacement|undefined>(()=>base.value&&layer.value?{x:x.value/100,y:y.value/100,width:width.value/100,height:overlayHeight.value/100,rotation:rotation.value,opacity:opacity.value/100,crop:sourceCrop.value}:undefined)
 const overlayMask = shallowRef<MaskStroke[]>([]), baseMask = shallowRef<MaskStroke[]>([])
 function changeMask(strokes:MaskStroke[]) {
   if(maskEditor.value==='overlay')overlayMask.value=strokes
@@ -224,6 +227,7 @@ function rebuildLayer() {
     removed.value = cleanAlpha(pixels.data, cutoff.value)
     ctx.putImageData(pixels, 0, 0)
     const bounds = crop.value ? alphaBounds(pixels.data, c.width, c.height) : null
+    sourceCrop.value=bounds?{x:bounds.x/c.width,y:bounds.y/c.height,width:bounds.width/c.width,height:bounds.height/c.height}:{x:0,y:0,width:1,height:1}
     // Keep crop bounds fixed to the cleaned source, so brush edits cannot shift placement.
     if(overlayMask.value.length){
       const mask=maskCanvas(c.width,c.height,overlayMask.value)
@@ -485,8 +489,8 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </div>
-    <LocalMaskEditor v-if="maskEditor==='overlay' && originalLayer" :image="originalLayer" kind="overlay" :strokes="overlayMask" @change="changeMask" @close="closeMaskEditor" />
-    <LocalMaskEditor v-else-if="maskEditor==='base' && base" :image="base" kind="base" :strokes="baseMask" @change="changeMask" @close="closeMaskEditor" />
+    <LocalMaskEditor v-if="maskEditor==='overlay' && originalLayer" :image="originalLayer" kind="overlay" :strokes="overlayMask" :context-base="base" :placement="maskPlacement" :cutoff="cutoff" @change="changeMask" @close="closeMaskEditor" />
+    <LocalMaskEditor v-else-if="maskEditor==='base' && base" :image="base" kind="base" :strokes="baseMask" :context-base="base" :context-layer="layer" :placement="maskPlacement" @change="changeMask" @close="closeMaskEditor" />
     <LocalFullscreenPreview v-if="fullscreenOpen" :aspect="previewAspect" :can-compare="Boolean(base && layer)" :draw="drawFullscreen" @close="closeFullscreen" />
   </Teleport>
 </template>
