@@ -1,6 +1,9 @@
 import { ref, shallowRef, computed } from 'vue'
 import { useHistoryStore } from '../stores/history'
-import { useGemini } from './useGemini'
+import { useGemini, BackgroundTerminalError, BackgroundCreateRejected } from './useGemini'
+import { useApiKeyStore } from '../stores/apiKey'
+import { GEMINI_NANO_BANANA_3_MODEL } from '../config/models'
+import { fingerprintKey, listBackgroundJobs, putBackgroundJob, removeBackgroundJob, type BackgroundJob } from '../backgroundJobs'
 import { useOpenRouter } from './useOpenRouter'
 import { useVercelAI } from './useVercelAI'
 import { useI18n } from './useI18n'
@@ -21,6 +24,7 @@ interface ImageGenerationOptions {
 /** Runs single/batch generations across providers and owns the displayed result state. */
 export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
   const historyStore = useHistoryStore()
+  const apiKeyStore = useApiKeyStore()
   const { t } = useI18n()
   const providers = {
     gemini: useGemini(),
@@ -41,6 +45,11 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
   let batchControllers: AbortController[] = []
   let userCancelled = false
   const singleRunning = shallowRef(false)
+  const backgroundStatus = ref('')
+  let backgroundController: AbortController | undefined
+  let activeBackground: BackgroundJob | undefined
+  let activeKey = ''
+  let recovering = false
   const historyWrites = shallowRef(0)
   const unsavedHistory = shallowRef<HistoryEntry[]>([])
   const lastSaveError = shallowRef('')
@@ -65,8 +74,21 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
     lastSaveError.value = ''
   }
 
-  function cancel() {
+  function cancel(detach = false) {
     userCancelled = true
+    const job = activeBackground
+    const key = activeKey
+    backgroundController?.abort()
+    if (job?.interactionId && !detach) {
+      backgroundStatus.value = 'Requesting cancellation…'
+      void providers.gemini.cancelBackgroundImage(job.interactionId, key).then(() => {
+        backgroundStatus.value = 'Cancellation requested. Checking saved task status…'
+        void recoverBackgroundJobs()
+      }).catch(() => { backgroundStatus.value = 'Cancellation not confirmed. Saved task will be checked on return.' })
+    } else if (job && !detach) {
+      backgroundStatus.value = 'Submission stopped before a task ID was confirmed. Do not assume the request was not charged.'
+    }
+    
     for (const api of Object.values(providers)) api.cancel()
     for (const c of batchControllers) {
       try { c.abort() } catch { /* ignore */ }
@@ -95,9 +117,11 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
     historyWrites.value++
     try {
       await historyStore.addEntry(entry)
+      return true
     } catch (e: unknown) {
       unsavedHistory.value = [...unsavedHistory.value, entry]
       lastSaveError.value = describeSaveError(e)
+      return false
     } finally {
       historyWrites.value--
     }
@@ -111,6 +135,7 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
       for (const entry of unsavedHistory.value) {
         try {
           await historyStore.addEntry(entry)
+          await removeBackgroundJob(entry.id).catch(() => undefined)
           unsavedHistory.value = unsavedHistory.value.filter((pending) => pending !== entry)
         } catch (e: unknown) {
           lastSaveError.value = describeSaveError(e)
@@ -126,8 +151,139 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
     clearResult()
     userCancelled = false
     const batchSize = request.config.batchSize ?? 1
-    if (batchSize <= 1) await runSingle(request)
+    if (batchSize <= 1 && request.config.provider === 'gemini' && request.config.model === GEMINI_NANO_BANANA_3_MODEL) {
+      await runBackground(request)
+    } else if (batchSize <= 1) await runSingle(request)
     else await runBatch(request, batchSize)
+  }
+
+  async function finishBackground(job: BackgroundJob, key: string, signal: AbortSignal) {
+    if (!job.interactionId) throw new Error('Task ID missing')
+    const result = await providers.gemini.resumeBackgroundImage(job.interactionId, job.config, key, signal, () => {
+      backgroundStatus.value = 'Connection interrupted — reconnecting to the saved task…'
+    })
+    const identity = {
+      id: job.id, timestamp: job.timestamp,
+      batch: { id: job.id, timestamp: job.timestamp, sequence: 1 },
+      downloadName: getImageDownloadName(job.config, job.timestamp),
+    }
+    resultImage.value = result.imageBase64
+    resultIdentity.value = identity
+    resultMimeType.value = result.imageMimeType
+    resultText.value = result.textResponse
+    const elapsedMs = Math.max(0, Date.now() - job.timestamp)
+    resultUsage.value = result.usage ? { ...result.usage, elapsedMs } : {
+      promptTokenCount: 0, candidatesTokenCount: 0, thoughtsTokenCount: 0, totalTokenCount: 0, elapsedMs,
+    }
+    const saved = await saveToHistory(job, result, identity)
+    if (saved) {
+      await removeBackgroundJob(job.id)
+      backgroundStatus.value = 'Generation completed — saved to History.'
+      toast(backgroundStatus.value, 'success')
+      try { notify(true) } catch { /* Notification must not affect saved result. */ }
+    } else {
+      backgroundStatus.value = 'Image received. History save failed; saved task retained for recovery.'
+    }
+  }
+
+  async function runBackground(request: GenerationRequest) {
+    singleRunning.value = true
+    const controller = new AbortController()
+    backgroundController = controller
+    const key = apiKeyStore.geminiKey
+    activeKey = key
+    let job: BackgroundJob | undefined
+    let submitted = false
+    try {
+      if (!/^[\x21-\x7E]+$/.test(key)) throw new BackgroundCreateRejected('Invalid Gemini API key. No request sent.')
+      job = {
+        id: crypto.randomUUID(), timestamp: Date.now(), prompt: request.prompt,
+        config: { ...request.config }, inputImages: request.inputImages.map(image => ({ ...image })),
+        keyFingerprint: await fingerprintKey(key), phase: 'submitting',
+      }
+      activeBackground = job
+      backgroundStatus.value = 'Submitting generation — keep Chrome open until the task ID is saved…'
+      await putBackgroundJob(job)
+      if (controller.signal.aborted) { await removeBackgroundJob(job.id); return }
+      submitted = true
+      const id = await providers.gemini.createBackgroundImage(job.inputImages, job.prompt, job.config, key, controller.signal)
+      job = { ...job, interactionId: id, phase: 'accepted' }
+      activeBackground = job
+      await putBackgroundJob(job)
+      backgroundStatus.value = 'Generation created — task ID saved. You can minimize Chrome.'
+      toast(backgroundStatus.value, 'success')
+      await finishBackground(job, key, controller.signal)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      if (job && (error instanceof BackgroundTerminalError || error instanceof BackgroundCreateRejected || !submitted)) {
+        await removeBackgroundJob(job.id).catch(() => undefined)
+      } else if (job && !job.interactionId) {
+        await putBackgroundJob({ ...job, phase: 'unknown' }).catch(() => undefined)
+      }
+      if (!userCancelled) {
+        backgroundStatus.value = job?.interactionId && !(error instanceof BackgroundTerminalError)
+          ? 'Task saved — will check again when Chrome returns online or becomes visible.'
+          : submitted && !job?.interactionId && !(error instanceof BackgroundCreateRejected)
+            ? 'Submission outcome unknown — no automatic retry. Check billing before starting again.'
+            : message
+        errorMessage.value = message
+        toast(backgroundStatus.value, 'error')
+      }
+    } finally {
+      activeBackground = undefined
+      activeKey = ''
+      backgroundController = undefined
+      singleRunning.value = false
+    }
+  }
+
+  async function recoverBackgroundJobs() {
+    if (recovering || loading.value || !apiKeyStore.geminiKey || document.visibilityState === 'hidden') return
+    recovering = true
+    singleRunning.value = true
+    userCancelled = false
+    const controller = new AbortController()
+    backgroundController = controller
+    const key = apiKeyStore.geminiKey
+    activeKey = key
+    try {
+      const fingerprint = await fingerprintKey(key)
+      await historyStore.init()
+      const jobs = (await listBackgroundJobs()).filter(job => job.keyFingerprint === fingerprint)
+      for (const job of jobs) {
+        if (controller.signal.aborted) break
+        if (historyStore.entries.some(entry => entry.id === job.id)) {
+          await removeBackgroundJob(job.id)
+          continue
+        }
+        if (!job.interactionId) {
+          backgroundStatus.value = 'A previous submission has no confirmed task ID. It was not retried automatically.'
+          continue
+        }
+        activeBackground = job
+        backgroundStatus.value = 'Recovering saved generation…'
+        errorMessage.value = null
+        try {
+          await finishBackground(job, key, controller.signal)
+        } catch (error) {
+          if (error instanceof BackgroundTerminalError) {
+            await removeBackgroundJob(job.id).catch(() => undefined)
+            backgroundStatus.value = error.message
+            toast(error.message, 'error')
+          } else if (!controller.signal.aborted) {
+            backgroundStatus.value = 'Saved generation could not be retrieved yet. Will check again on return.'
+          }
+        }
+      }
+    } catch {
+      if (!controller.signal.aborted) backgroundStatus.value = 'Could not read saved background tasks.'
+    } finally {
+      activeBackground = undefined
+      activeKey = ''
+      backgroundController = undefined
+      singleRunning.value = false
+      recovering = false
+    }
   }
 
   async function runSingle(request: GenerationRequest) {
@@ -267,6 +423,8 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
 
   return {
     loading,
+    backgroundStatus,
+    recoverBackgroundJobs,
     resultImage,
     resultIdentity,
     resultMimeType,
