@@ -23,6 +23,7 @@ import Toast from './components/Toast.vue'
 
 const ApiKeyDialog = defineAsyncComponent(() => import('./components/ApiKeyDialog.vue'))
 const LocalLayerEditor = defineAsyncComponent(() => import('./components/LocalLayerEditor.vue'))
+const ExtractRegion = defineAsyncComponent(() => import('./components/ExtractRegion.vue'))
 const HistoryPanel = defineAsyncComponent(() => import('./components/HistoryPanel.vue'))
 const ModelCatalogPanel = defineAsyncComponent(() => import('./components/ModelCatalogPanel.vue'))
 
@@ -102,6 +103,7 @@ const openLocalAssetLibrary = ref(false)
 const localLayerSource = computed(() => resultImage.value && resultMimeType.value === 'image/png'
   ? { base64: resultImage.value, mimeType: resultMimeType.value } : null)
 const regionSource = ref<{ base64: string; mimeType: string } | null>(null)
+const extractSource = ref<{base64:string;mimeType:string}|null>(null)
 const regionBefore = ref<{ base64: string; mimeType: string } | null>(null)
 const canRegionEdit = computed(() => selectedProvider.value === 'gemini' && selectedModel.value.id === GEMINI_NANO_BANANA_3_MODEL)
 function openRegionEditor() {
@@ -130,7 +132,7 @@ const { resizeAsPng, request: resizeRequest, resizingIds, busy: referenceImagesB
 )
 const maxReferenceImages = computed(() => getMaxInputImages(selectedModel.value.id))
 useGenerationShortcut(
-  () => prompt.value.trim().length > 0 && !loading.value && !referenceImagesBusy.value && !showModelCatalog.value && !regionSource.value && !showLocalLayers.value,
+  () => prompt.value.trim().length > 0 && !loading.value && !referenceImagesBusy.value && !showModelCatalog.value && !regionSource.value && !showLocalLayers.value && !extractSource.value,
   handleGenerate,
 )
 const desktopGenerationPanel = ref<InstanceType<typeof GenerationPanel>>()
@@ -515,6 +517,7 @@ function handleHistorySelect(entry: HistoryEntry) {
               :reference-limit="maxReferenceImages"
               @clear="regionBefore = null; clearResult()"
               @add-reference="addResultToReferences"
+              @extract-region="(base64,mimeType)=>extractSource={base64,mimeType}"
             />
             <details v-if="regionBefore && !loading" class="mt-4 rounded-lg border border-gray-300 p-3 dark:border-gray-700">
               <summary class="cursor-pointer font-medium">Original before region edit</summary>
@@ -595,6 +598,7 @@ function handleHistorySelect(entry: HistoryEntry) {
     </footer>
 
     <LocalLayerEditor v-if="showLocalLayers" :open-library="openLocalAssetLibrary" :source="localLayerSource" :references="inputImages" :can-add-reference="inputImages.length < maxReferenceImages" @close="showLocalLayers = false" @add-reference="addResultToReferences" />
+    <ExtractRegion v-if="extractSource" :source="extractSource" :can-add-reference="inputImages.length < maxReferenceImages" @close="extractSource=null" @reference="addResultToReferences" />
     <RegionEditor v-if="regionSource" :source="regionSource" @close="regionSource = null" @apply="applyRegionEdit" />
 
     <!-- API Key Dialog -->
