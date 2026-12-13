@@ -91,10 +91,10 @@ onBeforeUnmount(()=> { disposed=true })
       <h3 class="font-semibold">Asset Library · {{ items.length }}</h3>
       <span class="text-xs text-gray-500">Local · no API charges</span>
     </div>
-    <p class="text-xs text-gray-500">Save equipment once, reuse on any photo. Stored in this browser at this site address; download important originals as backups.</p>
+    <p class="text-xs text-gray-500">Stored locally · back up important assets.</p>
     <details class="rounded border p-2">
       <summary class="cursor-pointer text-sm font-medium">Backup / Restore Library</summary>
-      <p class="my-2 text-xs text-gray-500">Portable ZIP includes original images and categories. Import adds missing assets without overwriting existing entries. Up to 200 assets / 150 MB per backup.</p>
+      <p class="my-2 text-xs text-gray-500">ZIP · adds missing assets · max 200 assets / 150 MB.</p>
       <div class="flex flex-wrap gap-2">
         <button type="button" :disabled="busy || !items.length" class="rounded border px-3 py-2 text-sm disabled:opacity-40" @click="backupLibrary">Download library ZIP</button>
         <label class="cursor-pointer rounded border px-3 py-2 text-sm">Import library ZIP<input type="file" accept=".zip,application/zip" class="sr-only" :disabled="busy" @change="restoreLibrary" /></label>
@@ -108,7 +108,7 @@ onBeforeUnmount(()=> { disposed=true })
       <button type="button" :disabled="!canSaveLayer || busy || !name.trim()" class="rounded bg-violet-600 px-3 py-2 text-sm text-white disabled:opacity-40" @click="saveLayer">Save current layer</button>
       <label class="cursor-pointer rounded border px-3 py-2 text-sm" :class="busy?'opacity-40':''">Import image<input type="file" accept="image/png,image/jpeg,image/webp" class="sr-only" :disabled="busy" @change="importFile" /></label>
     </div>
-    <p class="text-xs text-gray-500">Save current layer stores the cleaned/trimmed PNG before placement, not the flattened composite. Import preserves the supplied file bytes.</p>
+    <p class="text-xs text-gray-500">Save layer PNG · import keeps original bytes.</p>
     <input v-model="query" type="search" placeholder="Search names or categories…" class="w-full rounded border bg-transparent p-2 text-sm" />
     <p v-if="busy" role="status" class="text-xs">Working locally…</p>
     <p v-if="status" role="status" class="text-sm text-green-600 dark:text-green-400">{{ status }}</p>
