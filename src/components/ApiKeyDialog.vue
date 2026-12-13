@@ -47,6 +47,10 @@ const currentPlaceholder = computed(
 )
 
 const hasCurrentKey = computed(() => apiKeyStore.hasKeyFor(selectedProvider.value))
+const invalidGeminiKey = computed(() => {
+  const key = keyInputs.value.gemini.trim()
+  return key.length > 0 && !/^[\x21-\x7E]+$/.test(key)
+})
 
 watch(
   () => props.open,
@@ -62,6 +66,7 @@ watch(
 )
 
 function save() {
+  if (invalidGeminiKey.value) { selectedProvider.value = 'gemini'; return }
   for (const opt of providerOptions) {
     apiKeyStore.setKey(opt.value, keyInputs.value[opt.value])
   }
@@ -185,6 +190,7 @@ const canSave = computed(() =>
                 class="w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 px-3 py-2 text-sm text-gray-900 dark:text-gray-100 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-violet-500 focus:border-transparent"
                 @keydown.enter="save"
               />
+              <p v-if="selectedProvider === 'gemini' && invalidGeminiKey" role="alert" class="mt-2 text-xs text-red-500">Invalid characters or whitespace in Gemini API key. Copy the key again from Google AI Studio.</p>
             </div>
 
             <div class="mt-5 flex items-center justify-end">
@@ -200,7 +206,7 @@ const canSave = computed(() =>
                 </button>
                 <button
                   @click="save"
-                  :disabled="!canSave"
+                  :disabled="!canSave || invalidGeminiKey"
                   class="rounded-lg bg-violet-600 p-2 text-white hover:bg-violet-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                   :title="t('save')"
                 >
