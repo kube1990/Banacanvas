@@ -188,7 +188,7 @@ onBeforeUnmount(() => { disposed = true; document.removeEventListener('keydown',
           <h2 class="text-lg font-semibold">Edit Region — Nano Banana 3</h2>
           <button type="button" class="rounded bg-gray-700 px-3 py-2" @click="emit('close')">Close</button>
         </header>
-        <p class="text-sm text-gray-300">Mark the area to edit. Soft selection guides the model; changes outside the marks are possible.</p>
+        <p class="text-sm text-gray-300">Mark the edit area. AI may also change unmarked areas.</p>
         <div class="flex flex-wrap items-center gap-2 text-sm">
           <button v-for="name in (['brush','rectangle','eraser'] as const)" :key="name" type="button" :disabled="!!active" class="rounded px-3 py-2 capitalize" :class="tool === name ? 'bg-violet-600' : 'bg-gray-700'" @click="tool = name">{{ name }}</button>
           <label class="flex items-center gap-2">Size <input v-model.number="size" type="range" min="5" max="90" class="w-24" /></label>
@@ -204,7 +204,7 @@ onBeforeUnmount(() => { disposed = true; document.removeEventListener('keydown',
         </div>
         <div class="rounded-lg border border-gray-700 p-3">
           <div class="mb-2 text-sm font-medium">Technical references ({{ references.length }}/12)</div>
-          <p class="mb-2 text-xs text-gray-400">These images guide the edit; only the marked original is the edit target.</p>
+          
           <div class="flex flex-wrap gap-2">
             <div v-for="item in references" :key="item.id" class="relative">
               <img :src="`data:${item.mimeType};base64,${item.base64}`" alt="Technical reference" class="h-16 w-16 rounded object-contain bg-gray-800" />
@@ -226,7 +226,7 @@ onBeforeUnmount(() => { disposed = true; document.removeEventListener('keydown',
               <div v-else-if="referenceMode === 'library'" class="space-y-2">
                 <input v-model="assetSearch" type="search" placeholder="Search saved assets" aria-label="Search saved assets" class="w-full rounded border border-gray-600 bg-gray-800 px-2 py-2 text-sm" />
                 <p v-if="loadingAssets" class="text-xs text-gray-400">Loading library…</p>
-                <p v-else-if="!filteredAssets.length && !assetError" class="text-xs text-gray-400">No matching assets on this browser and site.</p>
+                <p v-else-if="!filteredAssets.length && !assetError" class="text-xs text-gray-400">No matching assets.</p>
                 <div v-else class="grid max-h-52 grid-cols-2 gap-2 overflow-y-auto sm:grid-cols-3">
                   <button v-for="asset in filteredAssets" :key="asset.id" type="button" class="min-w-0 rounded border border-gray-700 bg-gray-800 p-2 text-left disabled:opacity-40" :disabled="readingFiles || asset.size > 4000000" @click="addAsset(asset.id)">
                     <img :src="asset.thumbnail" :alt="asset.name" loading="lazy" class="h-16 w-full object-contain" />
@@ -237,7 +237,7 @@ onBeforeUnmount(() => { disposed = true; document.removeEventListener('keydown',
                 <p v-if="assetError" role="alert" class="text-xs text-red-300">{{ assetError }}</p>
               </div>
               <ReferenceUrlImport v-else :disabled="readingFiles" @add="addReference" @busy="urlBusy = $event" />
-              <p class="text-xs text-gray-400">JPEG, PNG or WebP · up to 4 MB each. PNG transparency is preserved.</p>
+              <p class="text-xs text-gray-400">JPEG / PNG / WebP · max 4 MB each.</p>
             </div>
           </div>
         </div>
