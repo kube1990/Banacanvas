@@ -75,16 +75,11 @@ export interface HistoryEntry extends ImageIdentity {
 
 export type HistoryViewMode = 'grid' | 'waterfall' | 'list'
 
-/** Lightweight catalog record: original image and references stay in IndexedDB. */
-export type HistorySummary = Omit<HistoryEntry, 'imageBase64' | 'inputImages' | 'inputImageBase64' | 'inputImageMimeType'> & {
-  legacyGroup?: string
-}
-export type HistoryRecord = HistoryEntry | HistorySummary
-export interface HistoryGroup<T extends HistoryRecord = HistoryEntry> {
+export interface HistoryGroup {
   key: string
-  entries: T[]
-  ordered: T[]
-  representative: T
+  entries: HistoryEntry[]
+  ordered: HistoryEntry[]
+  representative: HistoryEntry
 }
 
 export interface UsageInfo {
