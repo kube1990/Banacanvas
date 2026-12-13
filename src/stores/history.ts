@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref, shallowRef } from 'vue'
+import { shallowRef } from 'vue'
 import { getHistoryInputImages } from '../historyImages'
 import { backfillHistoryDownloadNames } from '../imageDownload'
 import type { HistoryEntry, ImageIdentity, InputImage } from '../types'
@@ -100,7 +100,7 @@ async function toWebP(base64: string, mimeType: string): Promise<{ base64: strin
 }
 
 export const useHistoryStore = defineStore('history', () => {
-  const entries = ref<HistoryEntry[]>([])
+  const entries = shallowRef<HistoryEntry[]>([])
   const initializing = shallowRef(false)
   const ready = shallowRef(false)
   const initError = shallowRef<string | null>(null)
@@ -163,7 +163,7 @@ export const useHistoryStore = defineStore('history', () => {
     }
 
     await idbWrite(database, (store) => store.put(newEntry))
-    entries.value.unshift(newEntry)
+    entries.value = [newEntry, ...entries.value]
 
     return newEntry
   }
@@ -188,7 +188,7 @@ export const useHistoryStore = defineStore('history', () => {
     entries.value = []
   }
 
-  async function exportZip(): Promise<Blob> {
+  async function exportZip(ids?: readonly string[]): Promise<Blob> {
     await init()
     const { default: JSZip } = await import('jszip')
     const zip = new JSZip()
@@ -198,7 +198,9 @@ export const useHistoryStore = defineStore('history', () => {
       inputImageFiles: string[]
     }> = []
 
+    const selectedIds = ids ? new Set(ids) : null
     for (const entry of entries.value) {
+      if (selectedIds && !selectedIds.has(entry.id)) continue
       const ext = entry.imageMimeType.split('/')[1] || 'webp'
       const imageFile = `${entry.id}.${ext}`
       imgFolder.file(imageFile, entry.imageBase64, { base64: true })
@@ -215,7 +217,7 @@ export const useHistoryStore = defineStore('history', () => {
     }
 
     zip.file('metadata.json', JSON.stringify(metadata, null, 2))
-    return zip.generateAsync({ type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 6 } })
+    return zip.generateAsync({ type: 'blob', compression: ids ? 'STORE' : 'DEFLATE', compressionOptions: { level: 6 } })
   }
 
   async function importZip(file: File, mode: 'merge' | 'overwrite'): Promise<number> {
