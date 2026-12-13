@@ -58,6 +58,8 @@ const {
 } = useGenerationParams()
 const {
   loading,
+  backgroundStatus,
+  recoverBackgroundJobs,
   resultImage,
   resultIdentity,
   resultMimeType,
@@ -341,7 +343,15 @@ function handleHistoryKeydown(event: KeyboardEvent) {
   }
 }
 
+function checkBackgroundOnReturn() {
+  if (document.visibilityState !== 'hidden') void recoverBackgroundJobs()
+}
+watch(() => apiKeyStore.geminiKey, () => { checkBackgroundOnReturn() })
 onMounted(() => {
+  document.addEventListener('visibilitychange', checkBackgroundOnReturn)
+  window.addEventListener('online', checkBackgroundOnReturn)
+  window.addEventListener('focus', checkBackgroundOnReturn)
+  checkBackgroundOnReturn()
   document.addEventListener('paste', handlePaste)
   void historyStore.init().catch((e: unknown) => {
     showToast(t('historyLoadFailed', { error: e instanceof Error ? e.message : String(e) }), 'error')
@@ -354,8 +364,11 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   document.removeEventListener('paste', handlePaste)
+  document.removeEventListener('visibilitychange', checkBackgroundOnReturn)
+  window.removeEventListener('online', checkBackgroundOnReturn)
+  window.removeEventListener('focus', checkBackgroundOnReturn)
   cancelReferenceImports()
-  cancelGeneration()
+  cancelGeneration(true)
 })
 
 async function handleGenerate() {
@@ -519,7 +532,7 @@ function handleHistorySelect(entry: HistoryEntry) {
           :loading="loading"
           :has-content="hasWorkspaceContent"
           @generate="handleGenerate"
-          @cancel="cancelGeneration"
+          @cancel="cancelGeneration()"
           @clear="clearWorkspace"
           @update:model="changeModel"
           @provider-change="changeProvider"
@@ -551,7 +564,7 @@ function handleHistorySelect(entry: HistoryEntry) {
             :loading="loading"
             :has-content="hasWorkspaceContent"
             @generate="handleGenerate"
-            @cancel="cancelGeneration"
+            @cancel="cancelGeneration()"
             @clear="clearWorkspace"
             @update:model="changeModel"
             @provider-change="changeProvider"
@@ -562,6 +575,11 @@ function handleHistorySelect(entry: HistoryEntry) {
           />
         </div>
 
+        <div v-if="backgroundStatus" class="mb-3 rounded-lg border border-violet-300 bg-violet-50 p-3 text-xs text-violet-900 dark:border-violet-800 dark:bg-violet-950/40 dark:text-violet-200" role="status" aria-live="polite">
+          {{ backgroundStatus }}
+          <button v-if="!loading" type="button" class="ml-2 underline" @click="checkBackgroundOnReturn">Check saved tasks</button>
+        </div>
+        <p v-if="selectedProvider === 'gemini' && selectedModel.id === GEMINI_NANO_BANANA_3_MODEL && (config.batchSize ?? 1) === 1" class="mb-2 text-xs text-gray-500">Single generations run on Google in background mode; prompts and images are stored by Google for recovery.</p>
         <div class="flex-1 flex items-start justify-center">
           <div class="w-full max-w-2xl">
             <div v-if="historySaveError" role="status" class="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
