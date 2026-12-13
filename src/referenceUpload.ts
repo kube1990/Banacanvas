@@ -2,7 +2,7 @@ import { toRaw } from 'vue'
 import type { InputImage } from './types'
 
 export interface ReferencePreview { width: number; height: number; thumbnail: string }
-type Job = { file: File } | { base64: string; mimeType: string }
+type Job = { file: File; autoResizePng?: boolean } | { base64: string; mimeType: string }
 type Reply = { id: number; base64?: string; preview: ReferencePreview; error?: string }
 const previews = new WeakMap<InputImage, Promise<ReferencePreview>>()
 let worker: Worker | undefined
@@ -47,7 +47,7 @@ function readDataUrl(blob: Blob): Promise<string> {
   })
 }
 
-// Compatibility fallback: only the tiny preview canvas is encoded. The original bytes are retained.
+// Compatibility fallback: optionally resize the local PNG, otherwise retain the original bytes.
 async function fallback(job: Job): Promise<Reply> {
   const file = 'file' in job ? job.file : undefined
   const url = file ? URL.createObjectURL(file) : 'base64' in job ? `data:${job.mimeType};base64,${job.base64}` : ''
@@ -58,17 +58,35 @@ async function fallback(job: Job): Promise<Reply> {
       source.onerror = () => reject(new Error('Image decode failed'))
       source.src = url
     })
-    const width = source.naturalWidth, height = source.naturalHeight
+    let width = source.naturalWidth, height = source.naturalHeight
+    let payload: Blob | undefined = file
+    let display: CanvasImageSource = source
+    if ('file' in job && job.autoResizePng && job.file.type === 'image/png' && Math.max(width, height) > 2000) {
+      const ratio = 2000 / Math.max(width, height)
+      width = Math.max(1, Math.floor(width * ratio))
+      height = Math.max(1, Math.floor(height * ratio))
+      const resized = document.createElement('canvas')
+      resized.width = width
+      resized.height = height
+      const context = resized.getContext('2d')
+      if (!context) throw new Error('Resize canvas unavailable')
+      context.imageSmoothingEnabled = true
+      context.imageSmoothingQuality = 'high'
+      context.drawImage(source, 0, 0, width, height)
+      payload = await new Promise<Blob>((resolve, reject) => resized.toBlob(blob => blob?.type === 'image/png' ? resolve(blob) : reject(new Error('PNG encoding failed')), 'image/png'))
+      display = resized
+    }
     const scale = Math.min(1, 160 / Math.max(width, height))
     const canvas = document.createElement('canvas')
     canvas.width = Math.max(1, Math.round(width * scale))
     canvas.height = Math.max(1, Math.round(height * scale))
     const ctx = canvas.getContext('2d')
     if (!ctx) throw new Error('Thumbnail canvas unavailable')
-    ctx.drawImage(source, 0, 0, canvas.width, canvas.height)
+    ctx.drawImage(display, 0, 0, canvas.width, canvas.height)
+    if (display instanceof HTMLCanvasElement) display.width = display.height = 0
     const thumbnail = canvas.toDataURL('image/png')
     canvas.width = canvas.height = 0
-    const original = file ? await readDataUrl(file) : undefined
+    const original = payload ? await readDataUrl(payload) : undefined
     return { id: 0, base64: original?.slice(original.indexOf(',') + 1), preview: { width, height, thumbnail } }
   } finally {
     source.onload = source.onerror = null
@@ -85,8 +103,8 @@ function prepare(job: Job) {
   return result
 }
 
-export async function prepareReferenceFile(file: File): Promise<InputImage> {
-  const reply = await prepare({ file })
+export async function prepareReferenceFile(file: File, autoResizePng = false): Promise<InputImage> {
+  const reply = await prepare({ file, autoResizePng })
   if (!reply.base64) throw new Error('Image read failed')
   const image = { id: crypto.randomUUID(), base64: reply.base64, mimeType: file.type }
   previews.set(image, Promise.resolve(reply.preview))
