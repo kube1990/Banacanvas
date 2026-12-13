@@ -8,6 +8,7 @@ export interface BackgroundJob {
   inputImages: InputImage[]
   keyFingerprint: string
   interactionId?: string
+  timing?: Record<string, number | string>
   phase: 'submitting' | 'accepted' | 'unknown'
 }
 
