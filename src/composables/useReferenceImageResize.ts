@@ -1,6 +1,7 @@
 import { computed, onBeforeUnmount, ref, watch, type Ref } from 'vue'
 import type { InputImage, ReferenceImageResizeRequest } from '../types'
 import { useI18n } from './useI18n'
+import { getReferencePreview } from '../referenceUpload'
 
 const MAX_DIMENSION = 2000
 const SUPPORTED_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp'])
@@ -54,14 +55,8 @@ export function useReferenceImageResize(
     if (disposed || !contains(image)) return
     const source = new Image()
     try {
-      await new Promise<void>((resolve, reject) => {
-        source.onload = () => resolve()
-        source.onerror = () => reject(new Error(t('referenceImageDecodeFailed')))
-        source.src = `data:${image.mimeType};base64,${image.base64}`
-      })
+      const { width, height } = await getReferencePreview(image)
       if (disposed || !contains(image)) return
-      const width = source.naturalWidth
-      const height = source.naturalHeight
       if (width <= MAX_DIMENSION && height <= MAX_DIMENSION) return
       const scale = Math.min(MAX_DIMENSION / width, MAX_DIMENSION / height)
       const targetWidth = Math.max(1, Math.floor(width * scale))
@@ -76,6 +71,13 @@ export function useReferenceImageResize(
       resizingIds.value = new Set([...resizingIds.value, image.id])
       // Let the thumbnail overlay paint before synchronous canvas drawing.
       await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+      if (disposed || !contains(image)) return
+      // Decode the full original only when the user explicitly elects to resize.
+      await new Promise<void>((resolve, reject) => {
+        source.onload = () => resolve()
+        source.onerror = () => reject(new Error(t('referenceImageDecodeFailed')))
+        source.src = `data:${image.mimeType};base64,${image.base64}`
+      })
       if (disposed || !contains(image)) return
       const canvas = document.createElement('canvas')
       canvas.width = targetWidth
