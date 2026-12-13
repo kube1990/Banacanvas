@@ -1,21 +1,21 @@
 <script setup lang="ts">
 import { computed, useId } from 'vue'
 import HistoryThumbnail from './HistoryThumbnail.vue'
-import type { HistoryGroup, HistorySummary, HistoryViewMode } from '../../types'
+import type { HistoryGroup, HistoryViewMode } from '../../types'
 import { useI18n } from '../../composables/useI18n'
 import { AVAILABLE_MODELS } from '../../config/models'
 
 const props = defineProps<{
-  group: HistoryGroup<HistorySummary>
+  group: HistoryGroup
   viewMode: HistoryViewMode
   expanded: boolean
   fullPage: boolean
   timeLabel: string
 }>()
 const emit = defineEmits<{
-  selectGroup: [group: HistoryGroup<HistorySummary>]
-  remove: [group: HistoryGroup<HistorySummary>]
-  toggle: [group: HistoryGroup<HistorySummary>, anchor: HTMLButtonElement, id: string]
+  selectGroup: [group: HistoryGroup]
+  remove: [group: HistoryGroup]
+  toggle: [group: HistoryGroup, anchor: HTMLButtonElement, id: string]
 }>()
 const { t } = useI18n()
 const expansionId = useId()
@@ -44,7 +44,7 @@ function toggleBatch(event: MouseEvent) {
     >
       <div class="relative" :class="viewMode === 'list' ? 'shrink-0' : ''">
         <HistoryThumbnail
-          :entry-id="entry.id" :alt="entry.prompt"
+          :base64="entry.imageBase64" :mime-type="entry.imageMimeType" :alt="entry.prompt"
           class="object-cover object-center"
           :class="viewMode === 'list' ? (fullPage ? 'w-20 h-20 rounded' : 'w-12 h-12 rounded') : viewMode === 'grid' ? 'w-full aspect-16/9' : 'w-full'"
         />
