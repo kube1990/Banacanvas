@@ -163,7 +163,7 @@ export const useHistoryStore = defineStore('history', () => {
     }
 
     await idbWrite(database, (store) => store.put(newEntry))
-    entries.value = [newEntry, ...entries.value]
+    entries.value = [newEntry, ...entries.value.filter(entry => entry.id !== newEntry.id)]
 
     return newEntry
   }
