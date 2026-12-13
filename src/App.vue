@@ -414,6 +414,7 @@ async function handleGenerate() {
     prompt: prompt.value,
     config: { ...config.value, model: selectedModel.value.id, provider },
     inputImages: inputImages.value.map((image) => ({ ...image })),
+    referenceDiagnostics: referenceDiagnostics.value.map(row => ({ ...row })),
   })
 }
 
