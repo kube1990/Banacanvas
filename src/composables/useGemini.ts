@@ -132,21 +132,28 @@ export function useGemini() {
   }
 
   // Exactly one creation POST. Ambiguous transport failures must never cause an automatic second POST.
-  async function createBackgroundImage(images: InputImage[], prompt: string, config: GenerationConfig, key: string, signal: AbortSignal): Promise<string> {
+  async function createBackgroundImage(images: InputImage[], prompt: string, config: GenerationConfig, key: string, signal: AbortSignal, measure?: (name: string, value: number) => void): Promise<string> {
     if (!/^[\x21-\x7E]+$/.test(key)) throw new BackgroundCreateRejected('Invalid Gemini API key. No request sent.')
+    const start = performance.now()
+    const body = JSON.stringify(interactionBody(images, prompt, config, true))
+    measure?.('requestJsonMs', Math.round(performance.now() - start))
+    const sent = performance.now()
     const response = await fetch(INTERACTIONS_URL, {
       method: 'POST',
       headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
       signal,
-      body: JSON.stringify(interactionBody(images, prompt, config, true)),
+      body,
     })
+    measure?.('createPostUntilHeadersMs', Math.round(performance.now() - sent))
     if (!response.ok) {
       const body = await response.json().catch(() => null)
       const message = 'Background creation HTTP ' + response.status + ': ' + (body?.error?.message ?? response.statusText)
       if ([400,401,403,404,413,422,429].includes(response.status)) throw new BackgroundCreateRejected(message)
       throw new Error(message)
     }
+    const read = performance.now()
     const result = await response.json()
+    measure?.('createResponseReadMs', Math.round(performance.now() - read))
     if (typeof result.id !== 'string' || !result.id) throw new Error('Google did not return a task ID.')
     return result.id
   }
