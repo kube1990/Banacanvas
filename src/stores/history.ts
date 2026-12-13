@@ -1,8 +1,9 @@
 import { defineStore } from 'pinia'
 import { shallowRef } from 'vue'
 import { getHistoryInputImages } from '../historyImages'
-import { backfillHistoryDownloadNames } from '../imageDownload'
-import type { HistoryEntry, ImageIdentity, InputImage } from '../types'
+import { backfillHistoryDownloadNames, getImageDownloadName } from '../imageDownload'
+import { canGroup, groupHistoryEntries } from '../historyGroups'
+import type { HistoryEntry, HistorySummary, ImageIdentity, InputImage } from '../types'
 
 const DB_NAME = 'banacanvas'
 const DB_VERSION = 1
@@ -26,10 +27,56 @@ function openDB(): Promise<IDBDatabase> {
   })
 }
 
-function idbGetAll(db: IDBDatabase): Promise<HistoryEntry[]> {
+function summarize(entry: HistoryEntry): HistorySummary {
+  const { imageBase64: _image, inputImages: _refs, inputImageBase64: _legacy, inputImageMimeType: _mime, ...summary } = entry
+  return summary
+}
+
+/** Read at most a cursor record and its predecessor, never retain all image bytes. */
+function idbGetSummaries(db: IDBDatabase): Promise<HistorySummary[]> {
   return new Promise((resolve, reject) => {
-    const req = db.transaction(STORE_NAME, 'readonly').objectStore(STORE_NAME).index('timestamp').getAll()
-    req.onsuccess = () => resolve((req.result as HistoryEntry[]).sort((a, b) => b.timestamp - a.timestamp))
+    const tx = db.transaction(STORE_NAME, 'readonly')
+    const req = tx.objectStore(STORE_NAME).index('timestamp').openCursor(null, 'prev')
+    const summaries: HistorySummary[] = []
+    let previous: HistoryEntry | undefined
+    tx.onabort = () => reject(tx.error ?? new Error('History catalog read aborted'))
+    req.onerror = () => reject(req.error)
+    req.onsuccess = () => {
+      const cursor = req.result
+      if (!cursor) { previous = undefined; return }
+      try {
+        const entry = cursor.value as HistoryEntry
+        const summary = summarize(entry)
+        const last = summaries[summaries.length - 1]
+        // Compare real reference bytes only for adjacent legacy records.
+        if (previous && last && !previous.batch && !entry.batch && canGroup(previous, entry)) {
+          const key = last.legacyGroup ?? last.id
+          last.legacyGroup = key
+          summary.legacyGroup = key
+        }
+        summaries.push(summary)
+        previous = entry.batch ? undefined : entry
+        cursor.continue()
+      } catch (error) { reject(error); tx.abort() }
+    }
+    tx.oncomplete = () => {
+      // Preserve legacy batch naming in memory without rewriting any saved record.
+      for (const group of groupHistoryEntries(summaries, true)) {
+        if (group.entries.length < 2 || group.entries.some(e => e.downloadName || e.batch)) continue
+        const first = group.ordered[0]!
+        group.ordered.forEach((entry, index) => {
+          entry.batch = { id: 'legacy:' + first.id, timestamp: first.timestamp, sequence: index + 1 }
+          entry.downloadName = getImageDownloadName(entry.config, first.timestamp, index + 1)
+        })
+      }
+      resolve(summaries)
+    }
+  })
+}
+function idbGetEntry(db: IDBDatabase, id: string): Promise<HistoryEntry> {
+  return new Promise((resolve, reject) => {
+    const req = db.transaction(STORE_NAME, 'readonly').objectStore(STORE_NAME).get(id)
+    req.onsuccess = () => req.result ? resolve(req.result as HistoryEntry) : reject(new Error('History record not found: ' + id))
     req.onerror = () => reject(req.error)
   })
 }
@@ -100,7 +147,7 @@ async function toWebP(base64: string, mimeType: string): Promise<{ base64: strin
 }
 
 export const useHistoryStore = defineStore('history', () => {
-  const entries = shallowRef<HistoryEntry[]>([])
+  const entries = shallowRef<HistorySummary[]>([])
   const initializing = shallowRef(false)
   const ready = shallowRef(false)
   const initError = shallowRef<string | null>(null)
@@ -117,14 +164,7 @@ export const useHistoryStore = defineStore('history', () => {
       try {
         opened = await openDB()
         await migrateFromLocalStorage(opened)
-        const saved = await idbGetAll(opened)
-        const restored = backfillHistoryDownloadNames(saved)
-        const updated = restored.filter((entry, index) => entry !== saved[index])
-        if (updated.length) {
-          try {
-            await idbWrite(opened, (store) => { for (const entry of updated) store.put(entry) })
-          } catch { /* Optional naming migration must not prevent reading existing images. */ }
-        }
+        const restored = await idbGetSummaries(opened)
         db = opened
         entries.value = restored
         ready.value = true
@@ -139,6 +179,13 @@ export const useHistoryStore = defineStore('history', () => {
       }
     })()
     return initPromise
+  }
+
+  async function getEntry(id: string): Promise<HistoryEntry> {
+    const database = await init()
+    const entry = await idbGetEntry(database, id)
+    const summary = entries.value.find(item => item.id === id)
+    return { ...entry, ...(summary?.batch && !entry.batch ? {batch:summary.batch} : {}), ...(summary?.downloadName && !entry.downloadName ? {downloadName:summary.downloadName} : {}) }
   }
 
   async function addEntry(entry: Omit<HistoryEntry, keyof ImageIdentity> & Partial<ImageIdentity>) {
@@ -163,7 +210,7 @@ export const useHistoryStore = defineStore('history', () => {
     }
 
     await idbWrite(database, (store) => store.put(newEntry))
-    entries.value = [newEntry, ...entries.value]
+    entries.value = [summarize(newEntry), ...entries.value.filter(item => item.id !== newEntry.id)]
 
     return newEntry
   }
@@ -199,8 +246,9 @@ export const useHistoryStore = defineStore('history', () => {
     }> = []
 
     const selectedIds = ids ? new Set(ids) : null
-    for (const entry of entries.value) {
-      if (selectedIds && !selectedIds.has(entry.id)) continue
+    for (const summary of entries.value) {
+      if (selectedIds && !selectedIds.has(summary.id)) continue
+      const entry = await getEntry(summary.id)
       const ext = entry.imageMimeType.split('/')[1] || 'webp'
       const imageFile = `${entry.id}.${ext}`
       imgFolder.file(imageFile, entry.imageBase64, { base64: true })
@@ -276,11 +324,11 @@ export const useHistoryStore = defineStore('history', () => {
       for (const entry of restoredEntries) store.put(entry)
     })
 
-    entries.value = (mode === 'overwrite' ? restoredEntries : [...entries.value, ...restoredEntries])
-      .sort((a, b) => b.timestamp - a.timestamp)
-    return importedEntries.length
+    const importedCount = importedEntries.length
+    entries.value = await idbGetSummaries(database)
+    return importedCount
   }
 
-  return { entries, initializing, ready, initError, init, addEntry, removeEntry, removeEntries, clearAll, exportZip, importZip }
+  return { entries, initializing, ready, initError, init, getEntry, addEntry, removeEntry, removeEntries, clearAll, exportZip, importZip }
 })
 
