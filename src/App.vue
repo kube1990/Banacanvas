@@ -11,7 +11,7 @@ import { useEndNotification } from './composables/useEndNotification'
 import { useResizableSidebar } from './composables/useResizableSidebar'
 import { getHistoryInputImages } from './historyImages'
 import { useReferenceImageResize } from './composables/useReferenceImageResize'
-import { allowFeedbackPaint, getReferencePreview, prepareReferenceFile } from './referenceUpload'
+import { allowFeedbackPaint, getReferencePreview, prepareReferenceFile, getReferenceDiagnostic, referenceBytes } from './referenceUpload'
 import { GEMINI_NANO_BANANA_3_MODEL, closestAspectRatio, getAspectRatios, getMaxInputImages } from './config/models'
 import type { HistoryEntry, InputImage, ModelOption, ToastType } from './types'
 import AspectRatioSuggestionDialog from './components/AspectRatioSuggestionDialog.vue'
@@ -59,6 +59,7 @@ const {
 const {
   loading,
   backgroundStatus,
+  generationTiming,
   recoverBackgroundJobs,
   resultImage,
   resultIdentity,
@@ -152,6 +153,14 @@ async function applyRegionEdit(payload: { annotated: string; instruction: string
 
 // Input images (for image-to-image, max 14)
 const inputImages = ref<InputImage[]>([])
+const referenceDiagnostics = computed(() => inputImages.value.map((img, index) => ({ reference: index + 1, currentBytes: referenceBytes(img.base64), mimeType: img.mimeType, ...getReferenceDiagnostic(img) })))
+const referenceTotalBytes = computed(() => referenceDiagnostics.value.reduce((sum, row) => sum + row.currentBytes, 0))
+const diagnosticsText = computed(() => JSON.stringify({ version: 'reference-timing-1600-v1', currentReferences: referenceDiagnostics.value, currentReferenceTotalBytes: referenceTotalBytes.value, latestBackgroundGeneration: generationTiming.value, note: 'POST time includes upload, network and server response; retrieval includes polling, sleep/background suspension and response processing. Current references may differ from the last generation.' }, null, 2))
+const diagnosticsCopied = ref(false)
+async function copyDiagnostics() {
+  try { await navigator.clipboard.writeText(diagnosticsText.value); diagnosticsCopied.value = true; setTimeout(() => { diagnosticsCopied.value = false }, 2000) }
+  catch { showToast('Clipboard unavailable. Expand and copy the diagnostics text manually.', 'info') }
+}
 const { resizeAsPng, request: resizeRequest, resizingIds, busy: resizingReferences, decide: decideResize, restoreImages } = useReferenceImageResize(
   inputImages,
   (message) => showToast(message, 'error'),
@@ -527,6 +536,7 @@ function handleHistorySelect(entry: HistoryEntry) {
           :reference-images-busy="referenceImagesBusy"
           :importing-references="importingReferences"
           v-model:auto-resize-uploads="autoResizeUploads"
+          :reference-total-bytes="referenceTotalBytes"
           @import-files="queueReferenceFiles"
           @cancel-imports="cancelReferenceImports"
           :loading="loading"
@@ -559,6 +569,7 @@ function handleHistorySelect(entry: HistoryEntry) {
             :reference-images-busy="referenceImagesBusy"
           :importing-references="importingReferences"
           v-model:auto-resize-uploads="autoResizeUploads"
+          :reference-total-bytes="referenceTotalBytes"
           @import-files="queueReferenceFiles"
           @cancel-imports="cancelReferenceImports"
             :loading="loading"
@@ -575,6 +586,14 @@ function handleHistorySelect(entry: HistoryEntry) {
           />
         </div>
 
+        <details v-if="inputImages.length || Object.keys(generationTiming).length" class="mb-3 rounded-lg border border-gray-200 dark:border-gray-700 p-3 text-xs">
+          <summary class="cursor-pointer font-medium">Generation &amp; Reference Diagnostics · {{ (referenceTotalBytes / 1000000).toFixed(2) }} MB</summary>
+          <div class="mt-2 flex flex-wrap gap-2 items-center">
+            <button type="button" class="rounded-md border border-gray-300 dark:border-gray-600 px-3 py-2" @click="copyDiagnostics">{{ diagnosticsCopied ? 'Copied' : 'Copy Diagnostics' }}</button>
+            <span v-if="generationTiming.readyToMinimizeMs !== undefined">Ready to minimize: {{ (Number(generationTiming.readyToMinimizeMs) / 1000).toFixed(2) }} s</span>
+          </div>
+          <pre class="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all select-all">{{ diagnosticsText }}</pre>
+        </details>
         <div v-if="backgroundStatus" class="mb-3 rounded-lg border border-violet-300 bg-violet-50 p-3 text-xs text-violet-900 dark:border-violet-800 dark:bg-violet-950/40 dark:text-violet-200" role="status" aria-live="polite">
           {{ backgroundStatus }}
           <button v-if="!loading" type="button" class="ml-2 underline" @click="checkBackgroundOnReturn">Check saved tasks</button>
