@@ -1,8 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue'
-import { useHistoryStore } from '../../stores/history'
-const props = defineProps<{ entryId: string; alt: string }>()
-const historyStore = useHistoryStore()
+const props = defineProps<{ base64: string; mimeType: string; alt: string }>()
 const src = ref('')
 let revision = 0
 let currentUrl = ''
@@ -12,22 +10,20 @@ function release() {
   currentUrl = ''
   src.value = ''
 }
-watch(() => props.entryId, async (id) => {
+watch(() => [props.base64, props.mimeType] as const, async ([base64, mimeType]) => {
   const token = ++revision
   release()
-  if (!id) return
+  if (!base64) return
   let bitmap: ImageBitmap | undefined
   let canvas: HTMLCanvasElement | undefined
   try {
     // The shared queue avoids decoding several full-resolution PNGs simultaneously.
     const blob = await thumbnailTask(async () => {
       if (disposed || token !== revision) return null
-      const entry = await historyStore.getEntry(id)
-      if (disposed || token !== revision) return null
-      const binary = atob(entry.imageBase64)
+      const binary = atob(base64)
       const bytes = new Uint8Array(binary.length)
       for (let i=0; i<binary.length; i++) bytes[i] = binary.charCodeAt(i)
-      bitmap = await createImageBitmap(new Blob([bytes], {type:entry.imageMimeType}))
+      bitmap = await createImageBitmap(new Blob([bytes], {type:mimeType}))
       if (disposed || token !== revision) return null
       const scale = Math.min(1, 360 / Math.max(bitmap.width, bitmap.height))
       canvas = document.createElement('canvas')
