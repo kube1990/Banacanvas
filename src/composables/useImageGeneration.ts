@@ -145,7 +145,7 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
     const references = describeReferences(request)
     const { provider, model, imageSize, aspectRatio, thinkingLevel, googleSearch, googleImageSearch, batchSize, imageBackground } = request.config
     const report: GenerationDiagnosticReport = {
-      version: 'generation-history-v1',
+      version: 'generation-history-jpeg95-v1',
       settings: { provider, model, imageSize, aspectRatio, thinkingLevel, googleSearch, googleImageSearch, batchSize, imageBackground },
       references, referenceTotalBytes: references.reduce((sum, image) => sum + image.currentBytes, 0),
       timing: { ...generationTiming.value, ...perImageTiming, outcome: 'image received; saving' },
