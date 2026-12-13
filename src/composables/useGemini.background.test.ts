@@ -3,6 +3,15 @@ import { createPinia, setActivePinia } from 'pinia'
 import { useGemini, BackgroundCreateRejected, BackgroundTerminalError } from './useGemini'
 import type { GenerationConfig } from '../types'
 
+// The creation transport itself is tested in networkDiagnostics.test.ts.
+// Keep these tests focused on the API contract and no-retry policy.
+vi.mock('../networkDiagnostics', () => ({
+  measuredJsonPost: async (url: string, key: string, body: string, signal: AbortSignal) => {
+    const response = await fetch(url, { method: 'POST', headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' }, body, signal })
+    return { status: response.status, statusText: response.statusText, text: await response.text() }
+  },
+}))
+
 const config: GenerationConfig = {
   provider: 'gemini', model: 'gemini-nano-banana-3', imageSize: '2K',
   aspectRatio: '9:16', thinkingLevel: 'MINIMAL', googleImageSearch: true, googleSearch: false,
