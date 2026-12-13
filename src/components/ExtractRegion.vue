@@ -69,7 +69,7 @@ onBeforeUnmount(()=>{disposed=true;window.visualViewport?.removeEventListener('r
   <Teleport to="body">
     <div class="fixed inset-0 z-[1200] flex min-h-0 flex-col overflow-hidden bg-gray-950 text-white" :style="style" role="dialog" aria-modal="true" aria-label="Extract Region" @keydown.esc.stop="emit('close')">
       <header class="flex shrink-0 items-center justify-between gap-2 border-b border-gray-700 p-2" style="padding-top:max(8px,env(safe-area-inset-top))">
-        <div><h2 class="font-semibold">Extract Region</h2><p class="text-xs text-gray-400">Drag to select · move inside · resize corners</p></div>
+        <div><h2 class="font-semibold">Extract Region</h2><p class="text-xs text-gray-400">Select or resize area</p></div>
         <button type="button" class="min-h-11 rounded border px-3 py-2" @click="emit('close')">Close ×</button>
       </header>
       <div class="min-h-0 flex-1 overflow-auto p-2">
@@ -82,7 +82,7 @@ onBeforeUnmount(()=>{disposed=true;window.visualViewport?.removeEventListener('r
       </div>
       <footer class="shrink-0 space-y-2 border-t border-gray-700 bg-gray-950 p-2" style="padding-bottom:max(8px,env(safe-area-inset-bottom))">
         <div class="flex flex-wrap items-center gap-2 text-xs"><span>{{region.width}} × {{region.height}} px</span><button type="button" :disabled="busy||!loaded" class="rounded border px-2 py-1" @click="full">Full image</button><label class="ml-auto">Scale <select v-model.number="factor" :disabled="busy" class="rounded border bg-gray-900 p-1"><option v-for="f in [1,2,3,4]" :key="f" :value="f">×{{f}}</option></select></label></div>
-        <p class="text-xs text-gray-400">{{output ? 'Output: '+output.width+' × '+output.height+' px' : 'Select a smaller region / scale (max 32 MP, 8192 px per side)'}} · Local only. Upscale adds no real detail.</p>
+        <p class="text-xs text-gray-400">{{output ? 'Output: '+output.width+' × '+output.height+' px' : 'Reduce area or scale (max 32 MP / 8192 px)'}} · Local resize, no new detail.</p>
         <p v-if="error" class="text-sm text-red-400" role="alert">{{error}}</p><p v-if="status" role="status" class="text-xs text-green-400">{{status}}</p>
         <div class="flex gap-2"><button type="button" :disabled="!output||busy||!loaded" class="flex-1 rounded border px-2 py-3 text-sm disabled:opacity-40" @click="save(false)">Save PNG</button><button type="button" :disabled="!output||busy||!loaded||!canAddReference" class="flex-1 rounded bg-violet-600 px-2 py-3 text-sm disabled:opacity-40" @click="save(true)">Add to References</button></div>
       </footer>
