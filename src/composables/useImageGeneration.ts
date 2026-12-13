@@ -194,6 +194,7 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
     activeKey = key
     let job: BackgroundJob | undefined
     let submitted = false
+    let idPersisted = false
     try {
       if (!/^[\x21-\x7E]+$/.test(key)) throw new BackgroundCreateRejected('Invalid Gemini API key. No request sent.')
       job = {
@@ -210,6 +211,7 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
       job = { ...job, interactionId: id, phase: 'accepted' }
       activeBackground = job
       await putBackgroundJob(job)
+      idPersisted = true
       backgroundStatus.value = 'Generation created — task ID saved. You can minimize Chrome.'
       toast(backgroundStatus.value, 'success')
       await finishBackground(job, key, controller.signal)
@@ -222,7 +224,7 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
       }
       if (!userCancelled) {
         backgroundStatus.value = job?.interactionId && !(error instanceof BackgroundTerminalError)
-          ? 'Task saved — will check again when Chrome returns online or becomes visible.'
+          ? idPersisted ? 'Task saved — will check again when Chrome returns online or becomes visible.' : 'Google returned task ID ' + job.interactionId + ', but local saving failed. Keep Chrome open; automatic recovery is not confirmed.'
           : submitted && !job?.interactionId && !(error instanceof BackgroundCreateRejected)
             ? 'Submission outcome unknown — no automatic retry. Check billing before starting again.'
             : message
@@ -238,7 +240,7 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
   }
 
   async function recoverBackgroundJobs() {
-    if (recovering || loading.value || !apiKeyStore.geminiKey || document.visibilityState === 'hidden') return
+    if (recovering || loading.value || !/^[\x21-\x7E]+$/.test(apiKeyStore.geminiKey) || document.visibilityState === 'hidden') return
     recovering = true
     singleRunning.value = true
     userCancelled = false
