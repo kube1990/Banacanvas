@@ -155,7 +155,7 @@ async function applyRegionEdit(payload: { annotated: string; instruction: string
 const inputImages = ref<InputImage[]>([])
 const referenceDiagnostics = computed(() => inputImages.value.map((img, index) => ({ ...getReferenceDiagnostic(img), reference: index + 1, currentBytes: referenceBytes(img.base64), mimeType: img.mimeType })))
 const referenceTotalBytes = computed(() => referenceDiagnostics.value.reduce((sum, row) => sum + row.currentBytes, 0))
-const diagnosticsText = computed(() => JSON.stringify({ version: 'reference-timing-1600-clock-v2', currentReferences: referenceDiagnostics.value, currentReferenceTotalBytes: referenceTotalBytes.value, latestBackgroundGeneration: generationTiming.value, note: 'POST time includes upload, network and server response; retrieval includes polling, sleep/background suspension and response processing. Current references may differ from the last generation.' }, null, 2))
+const diagnosticsText = computed(() => JSON.stringify({ version: 'reference-timing-jpeg95-v1', currentReferences: referenceDiagnostics.value, currentReferenceTotalBytes: referenceTotalBytes.value, latestBackgroundGeneration: generationTiming.value, note: 'POST time includes upload, network and server response; retrieval includes polling, sleep/background suspension and response processing. Current references may differ from the last generation.' }, null, 2))
 const generationClockNow = ref(Date.now())
 const generationClockActive = computed(() => typeof generationTiming.value.startedAtEpochMs === 'number' && generationTiming.value.attemptEndedAtEpochMs === undefined)
 watch(generationClockActive, (active, _previous, onCleanup) => {
