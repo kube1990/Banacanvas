@@ -17,6 +17,20 @@ function requestSettings(config: GenerationConfig, route: string): string[] {
     'Requested image search: ' + (config.googleImageSearch ? 'ON' : 'OFF')]
 }
 
+export class BackgroundTerminalError extends Error {}
+export class BackgroundCreateRejected extends Error {}
+
+const INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions'
+
+function waitForPoll(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) { reject(new DOMException('Aborted', 'AbortError')); return }
+    const onAbort = () => { clearTimeout(timer); reject(new DOMException('Aborted', 'AbortError')) }
+    const timer = setTimeout(() => { signal.removeEventListener('abort', onAbort); resolve() }, 3000)
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
 export function useGemini() {
   const apiKeyStore = useApiKeyStore()
   const loading = ref(false)
@@ -81,39 +95,105 @@ export function useGemini() {
       (config.googleSearch || config.googleImageSearch))
   }
 
-  async function generateWithSearch(
-    images: InputImage[], prompt: string, config: GenerationConfig, signal: AbortSignal,
-  ): Promise<GenerationResult> {
+  function interactionBody(images: InputImage[], prompt: string, config: GenerationConfig, background: boolean) {
     const searchTypes = [
       ...(config.googleSearch ? ['web_search'] : []),
       ...(config.googleImageSearch ? ['image_search'] : []),
     ]
-    const response = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
+    return {
+      model: config.model,
+      input: [
+        { type: 'text', text: prompt },
+        ...images.map(img => ({ type: 'image', mime_type: img.mimeType, data: img.base64 })),
+      ],
+      ...(searchTypes.length ? { tools: [{ type: 'google_search', search_types: searchTypes }] } : {}),
+      response_format: interactionImageFormat(config),
+      ...(config.thinkingLevel ? { generation_config: { thinking_level: config.thinkingLevel.toLowerCase() } } : {}),
+      store: background,
+      ...(background ? { background: true } : {}),
+    }
+  }
+
+  async function generateWithSearch(
+    images: InputImage[], prompt: string, config: GenerationConfig, signal: AbortSignal,
+  ): Promise<GenerationResult> {
+    const response = await fetch(INTERACTIONS_URL, {
       method: 'POST',
-      headers: {
-        'x-goog-api-key': apiKeyStore.geminiKey,
-        'Content-Type': 'application/json',
-        // Do not send Api-Revision: browser CORS preflight can reject this legacy header.
-      },
+      headers: { 'x-goog-api-key': apiKeyStore.geminiKey, 'Content-Type': 'application/json' },
       signal,
-      body: JSON.stringify({
-        model: config.model,
-        input: [
-          { type: 'text', text: prompt },
-          ...images.map(img => ({ type: 'image', mime_type: img.mimeType, data: img.base64 })),
-        ],
-        ...(searchTypes.length ? { tools: [{ type: 'google_search', search_types: searchTypes }] } : {}),
-        response_format: interactionImageFormat(config),
-        ...(config.thinkingLevel ? { generation_config: { thinking_level: config.thinkingLevel.toLowerCase() } } : {}),
-        store: false,
-      }),
+      body: JSON.stringify(interactionBody(images, prompt, config, false)),
     })
     if (!response.ok) {
       const body = await response.json().catch(() => null)
       throw new Error('Gemini Interactions HTTP ' + response.status + ': ' +
         (body?.error?.message ?? response.statusText))
     }
+    return parseInteraction(await response.json(), config, 'Interactions API')
+  }
+
+  // Exactly one creation POST. Ambiguous transport failures must never cause an automatic second POST.
+  async function createBackgroundImage(images: InputImage[], prompt: string, config: GenerationConfig, key: string, signal: AbortSignal): Promise<string> {
+    if (!/^[\x21-\x7E]+$/.test(key)) throw new BackgroundCreateRejected('Invalid Gemini API key. No request sent.')
+    const response = await fetch(INTERACTIONS_URL, {
+      method: 'POST',
+      headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
+      signal,
+      body: JSON.stringify(interactionBody(images, prompt, config, true)),
+    })
+    if (!response.ok) {
+      const body = await response.json().catch(() => null)
+      const message = 'Background creation HTTP ' + response.status + ': ' + (body?.error?.message ?? response.statusText)
+      if ([400,401,403,404,413,422,429].includes(response.status)) throw new BackgroundCreateRejected(message)
+      throw new Error(message)
+    }
     const result = await response.json()
+    if (typeof result.id !== 'string' || !result.id) throw new Error('Google did not return a task ID.')
+    return result.id
+  }
+
+  async function resumeBackgroundImage(id: string, config: GenerationConfig, key: string, signal: AbortSignal, onReconnect: () => void): Promise<GenerationResult> {
+    let failures = 0
+    while (!signal.aborted) {
+      let result: any
+      try {
+        const response = await fetch(INTERACTIONS_URL + '/' + encodeURIComponent(id), {
+          headers: { 'x-goog-api-key': key }, signal, cache: 'no-store',
+        })
+        if (!response.ok) {
+          if (response.status === 404) throw new BackgroundTerminalError('Google no longer has this task (404).')
+          throw new Error('Task lookup HTTP ' + response.status)
+        }
+        result = await response.json()
+        failures = 0
+      } catch (error) {
+        if (signal.aborted || error instanceof BackgroundTerminalError) throw error
+        onReconnect()
+        if (++failures >= 3) throw new Error('Connection lost. The saved task will be checked again automatically.')
+        await waitForPoll(signal)
+        continue
+      }
+      if (result.status === 'completed') return parseInteraction(result, config, 'Interactions API (background)')
+      if (['failed', 'cancelled', 'incomplete', 'requires_action'].includes(result.status)) {
+        throw new BackgroundTerminalError('Google task status: ' + result.status + (result.errors ? ' — ' + JSON.stringify(result.errors) : ''))
+      }
+      if (!['queued', 'in_progress', 'pending'].includes(result.status)) throw new Error('Unknown task status: ' + String(result.status))
+      await waitForPoll(signal)
+    }
+    throw new DOMException('Aborted', 'AbortError')
+  }
+
+  async function cancelBackgroundImage(id: string, key: string) {
+    const response = await fetch(INTERACTIONS_URL + '/' + encodeURIComponent(id) + '/cancel', {
+      method: 'POST', headers: { 'x-goog-api-key': key },
+    })
+    if (!response.ok) throw new Error('Cancellation not confirmed (HTTP ' + response.status + ').')
+  }
+
+  async function parseInteraction(result: any, config: GenerationConfig, route: string): Promise<GenerationResult> {
+    const searchTypes = [
+      ...(config.googleSearch ? ['web_search'] : []),
+      ...(config.googleImageSearch ? ['image_search'] : []),
+    ]
     let imageBase64 = ''
     let imageMimeType = ''
     const outputText: string[] = []
@@ -136,7 +216,7 @@ export function useGemini() {
       diagnostics.unshift('Requested model: ' + config.model,
         'Returned model: ' + (result.model ?? 'not reported'),
         'Returned model version: ' + (result.model_version ?? result.modelVersion ?? 'not reported'),
-        ...requestSettings(config, 'Interactions API'))
+        ...requestSettings(config, route))
     }
     for (const searchType of searchTypes) {
       const calls = steps.filter((s: any) => s.type === 'google_search_call' && s.search_type === searchType)
@@ -382,5 +462,5 @@ export function useGemini() {
     }
   }
 
-  return { loading, error, generateImage, editImage, cancel }
+  return { loading, error, generateImage, editImage, cancel, createBackgroundImage, resumeBackgroundImage, cancelBackgroundImage }
 }
