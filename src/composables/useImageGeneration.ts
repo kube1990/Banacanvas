@@ -46,6 +46,10 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
   let userCancelled = false
   const singleRunning = shallowRef(false)
   const backgroundStatus = ref('')
+  const generationTiming = shallowRef<Record<string, number | string>>({})
+  function measure(name: string, value: number | string) {
+    generationTiming.value = { ...generationTiming.value, [name]: typeof value === 'number' ? Math.round(value) : value }
+  }
   let backgroundController: AbortController | undefined
   let activeBackground: BackgroundJob | undefined
   let activeKey = ''
@@ -150,6 +154,7 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
   async function generate(request: GenerationRequest) {
     clearResult()
     userCancelled = false
+    generationTiming.value = {}
     const batchSize = request.config.batchSize ?? 1
     if (batchSize <= 1 && request.config.provider === 'gemini' && request.config.model === GEMINI_NANO_BANANA_3_MODEL) {
       await runBackground(request)
@@ -159,9 +164,11 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
 
   async function finishBackground(job: BackgroundJob, key: string, signal: AbortSignal) {
     if (!job.interactionId) throw new Error('Task ID missing')
+    const retrievalStart = performance.now()
     const result = await providers.gemini.resumeBackgroundImage(job.interactionId, job.config, key, signal, () => {
       backgroundStatus.value = 'Connection interrupted — reconnecting to the saved task…'
     })
+    measure('retrievalWallMs', performance.now() - retrievalStart)
     const identity = {
       id: job.id, timestamp: job.timestamp,
       batch: { id: job.id, timestamp: job.timestamp, sequence: 1 },
@@ -175,7 +182,11 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
     resultUsage.value = result.usage ? { ...result.usage, elapsedMs } : {
       promptTokenCount: 0, candidatesTokenCount: 0, thoughtsTokenCount: 0, totalTokenCount: 0, elapsedMs,
     }
+    const historyStart = performance.now()
     const saved = await saveToHistory(job, result, identity)
+    measure('historySaveMs', performance.now() - historyStart)
+    measure('totalWallMs', Date.now() - job.timestamp)
+    measure('outcome', saved ? 'completed' : 'history save failed')
     if (saved) {
       await removeBackgroundJob(job.id)
       backgroundStatus.value = 'Generation completed — saved to History.'
@@ -195,28 +206,40 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
     let job: BackgroundJob | undefined
     let submitted = false
     let idPersisted = false
+    const startup = performance.now()
+    generationTiming.value = { route: 'Interactions API (background)', model: request.config.model, referenceCount: request.inputImages.length, referenceBase64Chars: request.inputImages.reduce((sum, img) => sum + img.base64.length, 0), outcome: 'submitting' }
     try {
       if (!/^[\x21-\x7E]+$/.test(key)) throw new BackgroundCreateRejected('Invalid Gemini API key. No request sent.')
+      const prepareStart = performance.now()
       job = {
         id: crypto.randomUUID(), timestamp: Date.now(), prompt: request.prompt,
         config: { ...request.config }, inputImages: request.inputImages.map(image => ({ ...image })),
         keyFingerprint: await fingerprintKey(key), phase: 'submitting',
       }
+      measure('prepareJobMs', performance.now() - prepareStart)
       activeBackground = job
       backgroundStatus.value = 'Submitting generation — keep Chrome open until the task ID is saved…'
+      const persistStart = performance.now()
       await putBackgroundJob(job)
+      measure('persistInputsMs', performance.now() - persistStart)
       if (controller.signal.aborted) { await removeBackgroundJob(job.id); return }
       submitted = true
-      const id = await providers.gemini.createBackgroundImage(job.inputImages, job.prompt, job.config, key, controller.signal)
-      job = { ...job, interactionId: id, phase: 'accepted' }
+      const id = await providers.gemini.createBackgroundImage(job.inputImages, job.prompt, job.config, key, controller.signal, measure)
+      job = { ...job, interactionId: id, phase: 'accepted', timing: { ...generationTiming.value } }
       activeBackground = job
+      const idSaveStart = performance.now()
       await putBackgroundJob(job)
+      measure('persistAcceptedJobMs', performance.now() - idSaveStart)
+      measure('readyToMinimizeMs', performance.now() - startup)
+      measure('outcome', 'accepted')
       idPersisted = true
       backgroundStatus.value = 'Generation created — task ID saved. You can minimize Chrome.'
       toast(backgroundStatus.value, 'success')
       await finishBackground(job, key, controller.signal)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
+      measure('outcome', idPersisted ? 'retrieval interrupted or failed' : 'creation interrupted or failed')
+      measure('wallUntilErrorMs', performance.now() - startup)
       if (job && (error instanceof BackgroundTerminalError || error instanceof BackgroundCreateRejected || !submitted)) {
         await removeBackgroundJob(job.id).catch(() => undefined)
       } else if (job && !job.interactionId) {
@@ -263,6 +286,7 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
           continue
         }
         activeBackground = job
+        generationTiming.value = { ...(job.timing ?? {}), route: 'Interactions API (recovered)', model: job.config.model, referenceCount: job.inputImages.length, referenceBase64Chars: job.inputImages.reduce((sum, img) => sum + img.base64.length, 0), outcome: 'recovering' }
         backgroundStatus.value = 'Recovering saved generation…'
         errorMessage.value = null
         try {
@@ -426,6 +450,7 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
   return {
     loading,
     backgroundStatus,
+    generationTiming,
     recoverBackgroundJobs,
     resultImage,
     resultIdentity,
