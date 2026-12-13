@@ -633,7 +633,7 @@ function handleHistorySelect(entry: HistoryEntry) {
           <button type="button" :disabled="!canRegionEdit" class="rounded border border-violet-500 px-3 py-3 text-left disabled:opacity-40" @click="useReferenceTool('edit')">Edit Region · AI</button>
           <p v-if="!canRegionEdit" class="text-xs text-gray-500">Select Gemini Nano Banana 3 to use Edit Region.</p>
           <button type="button" class="rounded border px-3 py-3 text-left" @click="useReferenceTool('layers')">Local Layer Editor · free</button>
-          <p class="text-xs text-gray-500">Use this image directly. No generation is started by opening a tool.</p>
+          
         </section>
       </div>
     </Teleport>
