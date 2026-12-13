@@ -3,7 +3,25 @@ import type { InputImage } from './types'
 
 export interface ReferencePreview { width: number; height: number; thumbnail: string }
 type Job = { file: File; autoResizePng?: boolean } | { base64: string; mimeType: string }
-type Reply = { id: number; base64?: string; preview: ReferencePreview; error?: string }
+type Reply = { id: number; base64?: string; preview: ReferencePreview; error?: string; originalWidth?: number; originalHeight?: number; outputBytes?: number; timings?: Record<string, number> }
+export interface ReferenceDiagnostic {
+  originalWidth?: number
+  originalHeight?: number
+  width: number
+  height: number
+  originalBytes: number
+  outputBytes: number
+  mimeType: string
+  totalMs: number
+  autoResize: boolean
+  path: 'worker' | 'fallback'
+  stages?: Record<string, number>
+}
+export function referenceBytes(base64: string): number {
+  return Math.floor(base64.length * 3 / 4) - (base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0)
+}
+const diagnostics = new WeakMap<InputImage, ReferenceDiagnostic>()
+export function getReferenceDiagnostic(image: InputImage) { return diagnostics.get(toRaw(image)) }
 const previews = new WeakMap<InputImage, Promise<ReferencePreview>>()
 let worker: Worker | undefined
 let sequence = 0
@@ -58,11 +76,12 @@ async function fallback(job: Job): Promise<Reply> {
       source.onerror = () => reject(new Error('Image decode failed'))
       source.src = url
     })
-    let width = source.naturalWidth, height = source.naturalHeight
+    const originalWidth = source.naturalWidth, originalHeight = source.naturalHeight
+    let width = originalWidth, height = originalHeight
     let payload: Blob | undefined = file
     let display: CanvasImageSource = source
-    if ('file' in job && job.autoResizePng && job.file.type === 'image/png' && Math.max(width, height) > 2000) {
-      const ratio = 2000 / Math.max(width, height)
+    if ('file' in job && job.autoResizePng && job.file.type === 'image/png' && Math.max(width, height) > 1600) {
+      const ratio = 1600 / Math.max(width, height)
       width = Math.max(1, Math.floor(width * ratio))
       height = Math.max(1, Math.floor(height * ratio))
       const resized = document.createElement('canvas')
@@ -87,7 +106,7 @@ async function fallback(job: Job): Promise<Reply> {
     const thumbnail = canvas.toDataURL('image/png')
     canvas.width = canvas.height = 0
     const original = payload ? await readDataUrl(payload) : undefined
-    return { id: 0, base64: original?.slice(original.indexOf(',') + 1), preview: { width, height, thumbnail } }
+    return { id: 0, base64: original?.slice(original.indexOf(',') + 1), preview: { width, height, thumbnail }, originalWidth, originalHeight, outputBytes: payload?.size }
   } finally {
     source.onload = source.onerror = null
     source.src = ''
@@ -104,10 +123,12 @@ function prepare(job: Job) {
 }
 
 export async function prepareReferenceFile(file: File, autoResizePng = false): Promise<InputImage> {
+  const start = performance.now()
   const reply = await prepare({ file, autoResizePng })
   if (!reply.base64) throw new Error('Image read failed')
   const image = { id: crypto.randomUUID(), base64: reply.base64, mimeType: file.type }
   previews.set(image, Promise.resolve(reply.preview))
+  diagnostics.set(image, { originalWidth: reply.originalWidth, originalHeight: reply.originalHeight, width: reply.preview.width, height: reply.preview.height, originalBytes: file.size, outputBytes: reply.outputBytes ?? referenceBytes(image.base64), mimeType: image.mimeType, totalMs: Math.round(performance.now() - start), autoResize: autoResizePng, path: reply.id === 0 ? 'fallback' : 'worker', stages: reply.timings })
   return image
 }
 
