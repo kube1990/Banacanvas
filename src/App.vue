@@ -155,6 +155,12 @@ const { resizeAsPng, request: resizeRequest, resizingIds, busy: resizingReferenc
   (message) => showToast(message, 'error'),
 )
 const maxReferenceImages = computed(() => getMaxInputImages(selectedModel.value.id))
+// This applies only to newly picked/dropped/pasted local PNG files, never restored history.
+const autoResizeUploads = ref(true)
+try { autoResizeUploads.value = localStorage.getItem('banacanvas-auto-resize-png-uploads') !== 'false' } catch { /* optional preference */ }
+watch(autoResizeUploads, value => {
+  try { localStorage.setItem('banacanvas-auto-resize-png-uploads', String(value)) } catch { /* optional preference */ }
+})
 const importingCount = ref(0)
 const importingReferences = computed(() => importingCount.value > 0)
 const referenceImagesBusy = computed(() => importingReferences.value || resizingReferences.value)
@@ -170,6 +176,7 @@ function queueReferenceFiles(files: File[]) {
   const candidates = files.filter(file => file.type.startsWith('image/'))
   if (!candidates.length) return
   const epoch = importEpoch
+  const resizePng = autoResizeUploads.value
   importingCount.value++
   importQueue = importQueue.then(async () => {
     if (epoch !== importEpoch) return
@@ -177,7 +184,7 @@ function queueReferenceFiles(files: File[]) {
     for (const file of candidates) {
       if (epoch !== importEpoch || loading.value || inputImages.value.length >= maxReferenceImages.value) break
       try {
-        const image = await prepareReferenceFile(file)
+        const image = await prepareReferenceFile(file, resizePng)
         if (epoch !== importEpoch || loading.value || inputImages.value.length >= maxReferenceImages.value) break
         const first = inputImages.value.length === 0
         inputImages.value = [...inputImages.value, image]
@@ -506,6 +513,7 @@ function handleHistorySelect(entry: HistoryEntry) {
           :resizing-ids="resizingIds"
           :reference-images-busy="referenceImagesBusy"
           :importing-references="importingReferences"
+          v-model:auto-resize-uploads="autoResizeUploads"
           @import-files="queueReferenceFiles"
           @cancel-imports="cancelReferenceImports"
           :loading="loading"
@@ -537,6 +545,7 @@ function handleHistorySelect(entry: HistoryEntry) {
             :resizing-ids="resizingIds"
             :reference-images-busy="referenceImagesBusy"
           :importing-references="importingReferences"
+          v-model:auto-resize-uploads="autoResizeUploads"
           @import-files="queueReferenceFiles"
           @cancel-imports="cancelReferenceImports"
             :loading="loading"
