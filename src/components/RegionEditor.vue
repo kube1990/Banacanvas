@@ -8,7 +8,7 @@ import type { AssetInfo } from '../assetLibrary'
 const props = defineProps<{ source: { base64: string; mimeType: string } }>()
 const emit = defineEmits<{
   (e: 'close'): void
-  (e: 'apply', payload: { annotated: string; instruction: string; width: number; height: number; references: InputImage[] }): void
+  (e: 'apply', payload: { annotated: string; instruction: string; width: number; height: number; references: InputImage[]; nativeMask?: { base: string; mask: string } }): void
 }>()
 type Point = { x: number; y: number }
 type Stroke = { tool: 'brush' | 'eraser' | 'rectangle'; points: Point[]; size: number }
@@ -155,7 +155,7 @@ function undo() { const s = strokes.value.pop(); if (s) undone.value.push(s); re
 function redo() { const s = undone.value.pop(); if (s) strokes.value.push(s); redraw() }
 function clear() { strokes.value = []; undone.value = []; redraw() }
 const error = ref('')
-function apply() {
+function apply(mode: 'annotated' | 'native') {
   if (!canApply.value || !image.value || !overlay.value) return
   const mask = overlay.value
   const maskCtx = mask.getContext('2d')
@@ -164,6 +164,32 @@ function apply() {
   let selected = false
   for (let i = 3; i < pixels.length; i += 4) { if (pixels[i] > 0) { selected = true; break } }
   if (!selected) { error.value = 'Mark a region first.'; return }
+  if (mode === 'native') {
+    if (references.value.length) { error.value = 'Native binary mask requires no additional references. Use annotated edit for those.'; return }
+    const baseCanvas = document.createElement('canvas')
+    baseCanvas.width = mask.width; baseCanvas.height = mask.height
+    const baseCtx = baseCanvas.getContext('2d')
+    const maskCanvas = document.createElement('canvas')
+    maskCanvas.width = mask.width; maskCanvas.height = mask.height
+    const binaryCtx = maskCanvas.getContext('2d')
+    if (!baseCtx || !binaryCtx) { error.value = 'Unable to prepare native mask.'; return }
+    baseCtx.fillStyle = '#ffffff'; baseCtx.fillRect(0,0,mask.width,mask.height)
+    baseCtx.drawImage(image.value,0,0,mask.width,mask.height)
+    const binary = binaryCtx.createImageData(mask.width,mask.height)
+    let white = 0
+    for (let i=0; i<pixels.length; i+=4) {
+      const v = pixels[i+3]! >= 128 ? 255 : 0
+      binary.data[i] = v; binary.data[i+1] = v; binary.data[i+2] = v; binary.data[i+3] = 255
+      if (v) white++
+    }
+    if (!white || white === mask.width * mask.height) { error.value = 'Mark a nonempty region, leaving some protected pixels.'; return }
+    binaryCtx.putImageData(binary,0,0)
+    const base = baseCanvas.toDataURL('image/png').split(',')[1]
+    const binaryMask = maskCanvas.toDataURL('image/png').split(',')[1]
+    if (!base || !binaryMask) { error.value = 'Unable to encode PNG mask.'; return }
+    emit('apply', { annotated: '', instruction: instruction.value.trim(), width: mask.width, height: mask.height, references: [], nativeMask: { base, mask: binaryMask } })
+    return
+  }
   const canvas = document.createElement('canvas')
   canvas.width = mask.width; canvas.height = mask.height
   const ctx = canvas.getContext('2d')
@@ -243,7 +269,9 @@ onBeforeUnmount(() => { disposed = true; document.removeEventListener('keydown',
         </div>
         <textarea v-model="instruction" rows="3" placeholder="Describe the change to the marked area..." class="w-full rounded-lg border border-gray-600 bg-gray-800 p-3 text-sm" />
         <p v-if="error" role="alert" class="text-sm text-red-300">{{ error }}</p>
-        <button type="button" :disabled="!canApply" class="rounded-lg bg-violet-600 px-4 py-3 font-semibold disabled:opacity-40" @click="apply">Apply Region Edit (1 paid generation)</button>
+        <button type="button" :disabled="!canApply" class="rounded-lg bg-violet-600 px-4 py-3 font-semibold disabled:opacity-40" @click="apply('annotated')">Apply Annotated Edit (1 paid request)</button>
+        <button type="button" :disabled="!canApply || references.length > 0" class="rounded-lg border border-violet-400 px-4 py-3 font-semibold text-violet-200 disabled:opacity-40" @click="apply('native')">Native Hard Mask (experimental · 1 paid request)</button>
+        <p class="text-xs text-gray-400">Native mask uses matching opaque PNGs at the editor resolution (longest side at most 2048 px), no extra references. Transparency is flattened on white. API support and unchanged outside pixels are not guaranteed. No fallback request.</p>
       </section>
     </div>
   </Teleport>
