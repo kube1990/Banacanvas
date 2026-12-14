@@ -379,6 +379,7 @@ function onGripCancel(event: PointerEvent) {
         </div>
       </div>
 
+      <p v-if="inputImages.length" class="mb-2 text-xs text-gray-500 dark:text-gray-400">Tap Tools below any REF to crop, edit or layer it. REF numbers are the order sent in a new request.</p>
       <!-- Thumbnail grid with drag reorder -->
       <div v-if="inputImages.length > 0" data-reference-grid class="flex flex-wrap gap-1.5 mb-2">
         <div v-for="(img, idx) in inputImages" :key="img.id" :data-reference-id="img.id" class="flex flex-col items-center gap-1">
@@ -425,6 +426,7 @@ function onGripCancel(event: PointerEvent) {
             <span class="sr-only">{{ t('referenceImageResizing') }}</span>
           </div>
         </div>
+        <button type="button" class="w-full min-h-8 rounded border border-violet-400 px-1 text-[10px] font-medium text-violet-600 dark:text-violet-300 disabled:opacity-40" :disabled="loading || referenceImagesBusy || resizingIds.has(img.id)" @click="emit('referenceTools', img)">REF {{ idx + 1 }} · Tools</button>
         <div v-if="inputImages.length > 1" class="flex gap-0.5">
           <button type="button" :disabled="idx === 0 || loading || referenceImagesBusy" :aria-label="'Move reference ' + (idx + 1) + ' earlier'" title="Move earlier" class="min-h-8 min-w-7 rounded border border-gray-300 dark:border-gray-600 text-sm disabled:opacity-25" @click.stop="moveAdjacent(img.id, -1)">←</button>
           <button type="button" :disabled="idx === inputImages.length - 1 || loading || referenceImagesBusy" :aria-label="'Move reference ' + (idx + 1) + ' later'" title="Move later" class="min-h-8 min-w-7 rounded border border-gray-300 dark:border-gray-600 text-sm disabled:opacity-25" @click.stop="moveAdjacent(img.id, 1)">→</button>

@@ -104,6 +104,10 @@ function applyAspectRatioSuggestion() {
 
 // Generation state
 const prompt = ref('')
+// Mount only the visible controls: CSS-hidden panels still run Vue effects.
+const layoutMedia = typeof window !== 'undefined' ? window.matchMedia('(min-width: 768px)') : null
+const desktopLayout = ref(layoutMedia?.matches ?? true)
+function syncLayout() { desktopLayout.value = layoutMedia?.matches ?? true }
 const showLocalLayers = ref(false)
 const openLocalAssetLibrary = ref(false)
 const referenceToolsSource = ref<InputImage | null>(null)
@@ -111,8 +115,18 @@ const localLayerReference = ref<{base64:string;mimeType:string}|null>(null)
 const localLayerSource = computed(() => localLayerReference.value ?? (resultImage.value && resultMimeType.value === 'image/png'
   ? { base64: resultImage.value, mimeType: resultMimeType.value } : null))
 const regionSource = ref<{ base64: string; mimeType: string } | null>(null)
-const extractSource = ref<{base64:string;mimeType:string}|null>(null)
+const extractSource = ref<{base64:string;mimeType:string;referenceId?:string}|null>(null)
+const extractReferenceIndex = computed(() => extractSource.value?.referenceId
+  ? inputImages.value.findIndex(image => image.id === extractSource.value?.referenceId) : -1)
+const selectedReferenceIndex = computed(() => referenceToolsSource.value
+  ? inputImages.value.findIndex(image => image.id === referenceToolsSource.value?.id) : -1)
 const regionBefore = ref<{ base64: string; mimeType: string } | null>(null)
+const lastEditInputs = ref<{ kind: string; images: ReturnType<typeof describeEditInputs>; totalBytes: number } | null>(null)
+function recordEditInputs(kind: string, inputs: InputImage[], roles: string[]) {
+  const images = describeEditInputs(inputs, roles)
+  lastEditInputs.value = { kind, images, totalBytes: images.reduce((total, item) => total + item.currentBytes, 0) }
+  return images
+}
 const canRegionEdit = computed(() => selectedProvider.value === 'gemini' && selectedModel.value.id === GEMINI_NANO_BANANA_3_MODEL)
 function openReferenceTools(image: InputImage) {
   if (loading.value || referenceImagesBusy.value || regionSource.value || extractSource.value || showLocalLayers.value) return
@@ -123,7 +137,7 @@ function useReferenceTool(tool: 'extract' | 'edit' | 'layers') {
   if (!image || loading.value || referenceImagesBusy.value || (tool === 'edit' && !canRegionEdit.value)) return
   const source = {base64:image.base64,mimeType:image.mimeType}
   referenceToolsSource.value = null
-  if (tool === 'extract') extractSource.value = source
+  if (tool === 'extract') extractSource.value = { ...source, referenceId: image.id }
   else if (tool === 'edit') regionSource.value = source
   else {
     localLayerReference.value = source
@@ -140,40 +154,84 @@ function openRegionEditor() {
     regionSource.value = { base64: resultImage.value, mimeType: resultMimeType.value }
   }
 }
-async function applyRegionEdit(payload: { annotated: string; instruction: string; width: number; height: number; references: InputImage[]; nativeMask?: { base: string; mask: string } }) {
+async function applyRegionEdit(payload: { annotated: string; annotationMimeType: string; instruction: string; width: number; height: number; references: InputImage[]; nativeMask?: { base: string; mask: string } }) {
   const source = regionSource.value
   if (!source || loading.value || !canRegionEdit.value) return
   if (!apiKeyStore.hasGeminiKey) { regionSource.value = null; showApiKeyDialog.value = true; return }
   regionBefore.value = source
   regionSource.value = null
   if (payload.nativeMask) {
+    const inputs = [payload.nativeMask.base, payload.nativeMask.mask].map(base64 => ({ id: crypto.randomUUID(), base64, mimeType: 'image/png' }))
     await generate({
       prompt: payload.instruction,
       config: { ...withoutNativeStudio(config.value), provider: 'gemini', model: GEMINI_NANO_BANANA_3_MODEL,
         nativeTask: 'mask', nativePng: true, imageSize: '2K', thinkingLevel: 'MEDIUM',
         imageBackground: 'opaque', googleSearch: false, googleImageSearch: false, batchSize: 1 },
-      inputImages: [payload.nativeMask.base, payload.nativeMask.mask].map(base64 => ({ id: crypto.randomUUID(), base64, mimeType: 'image/png' })),
+      inputImages: inputs,
+      referenceDiagnostics: recordEditInputs('Native Hard Mask', inputs, ['Base image', 'Binary mask']),
     })
     return
   }
+  const inputs: InputImage[] = [{ ...source, id: crypto.randomUUID() }, { base64: payload.annotated, mimeType: payload.annotationMimeType, id: crypto.randomUUID() }, ...payload.references.slice(0, 12)]
   await generate({
     prompt: 'Image 1 is the original photograph and the only edit target. Image 2 is an annotated copy: translucent magenta marks show the region to change. Do not reproduce the marks. Edit only the marked area. Keep the composition, geometry, identity, lighting, colors and all unmarked details of image 1 unchanged. Return one clean full image. ' + (payload.references.length ? 'Images 3 and later are technical references only. Match the relevant part shown in them inside the marked region; do not copy their backgrounds, people, or other details. ' : '') + 'User instruction: ' + payload.instruction,
     config: { ...withoutNativeStudio(config.value), provider: 'gemini', model: GEMINI_NANO_BANANA_3_MODEL, aspectRatio: closestAspectRatio(payload.width, payload.height, getAspectRatios(GEMINI_NANO_BANANA_3_MODEL)), batchSize: 1 },
-    inputImages: [{ ...source, id: crypto.randomUUID() }, { base64: payload.annotated, mimeType: 'image/png', id: crypto.randomUUID() }, ...payload.references.slice(0, 12)],
+    inputImages: inputs,
+    referenceDiagnostics: recordEditInputs('Annotated Edit', inputs, ['Original edit target', 'Marked guide', ...payload.references.map((_, index) => 'Technical reference ' + (index + 1))]),
   })
+}
+
+function describeEditInputs(inputs: InputImage[], roles: string[]) {
+  return inputs.map((img, index) => ({ ...getReferenceDiagnostic(img), reference: index + 1,
+    role: roles[index], currentBytes: referenceBytes(img.base64), mimeType: img.mimeType }))
 }
 
 // Input images (for image-to-image, max 14)
 const inputImages = ref<InputImage[]>([])
 const referenceDiagnostics = computed(() => inputImages.value.map((img, index) => ({ ...getReferenceDiagnostic(img), reference: index + 1, currentBytes: referenceBytes(img.base64), mimeType: img.mimeType })))
 const referenceTotalBytes = computed(() => referenceDiagnostics.value.reduce((sum, row) => sum + row.currentBytes, 0))
-const diagnosticsText = computed(() => JSON.stringify({ version: 'network-diagnostics-v2-jpeg95', currentReferences: referenceDiagnostics.value, currentReferenceTotalBytes: referenceTotalBytes.value, latestBackgroundGeneration: generationTiming.value, note: 'XHR upload milestones are browser-reported, not server-acknowledged. Upload time can include connection setup/preflight; time after upload until response headers includes network and server processing, not pure inference. Missing events are not estimated. Retrieval includes polling and suspension. Current references may differ from the last generation.' }, null, 2))
+// Bounded local performance samples; no reactive writes during long-task delivery.
+const uiPerformanceSamples: Record<string, unknown>[] = []
+const uiPerformanceObservers: PerformanceObserver[] = []
+const uiPerformanceTypes: string[] = []
+const uiPerformanceSnapshot = ref<Record<string, unknown> | null>(null)
+function observeUiPerformance() {
+  if (typeof PerformanceObserver === 'undefined') return
+  for (const type of ['longtask', 'long-animation-frame']) {
+    if (!PerformanceObserver.supportedEntryTypes?.includes(type)) continue
+    try {
+      const observer = new PerformanceObserver(list => {
+        for (const entry of list.getEntries()) {
+          const detail = entry as PerformanceEntry & { blockingDuration?: number; scripts?: Array<{ sourceURL?: string; sourceFunctionName?: string; duration?: number; forcedStyleAndLayoutDuration?: number }> }
+          uiPerformanceSamples.push({
+            type: entry.entryType, startMs: Math.round(entry.startTime), durationMs: Math.round(entry.duration),
+            blockingDurationMs: detail.blockingDuration,
+            scripts: detail.scripts?.slice(0, 5).map(script => ({
+              file: script.sourceURL?.split(/[?#]/)[0]?.split('/').pop(),
+              function: script.sourceFunctionName, durationMs: script.duration,
+              forcedLayoutMs: script.forcedStyleAndLayoutDuration,
+            })),
+          })
+          if (uiPerformanceSamples.length > 40) uiPerformanceSamples.shift()
+        }
+      })
+      observer.observe({ type, buffered: true })
+      uiPerformanceObservers.push(observer)
+      uiPerformanceTypes.push(type)
+    } catch { /* browser may not expose this entry type */ }
+  }
+}
+function snapshotUiPerformance() {
+  uiPerformanceSnapshot.value = { supportedTypes: [...uiPerformanceTypes], timeOrigin: performance.timeOrigin,
+    capturedAtEpochMs: Date.now(), recentEntries: [...uiPerformanceSamples] }
+}
+const diagnosticsText = computed(() => JSON.stringify({ version: 'network-diagnostics-v2-jpeg95', currentReferences: referenceDiagnostics.value, currentReferenceTotalBytes: referenceTotalBytes.value, latestBackgroundGeneration: generationTiming.value, lastRegionEditInputs: lastEditInputs.value, uiPerformance: uiPerformanceSnapshot.value, note: 'XHR upload milestones are browser-reported, not server-acknowledged. Upload time can include connection setup/preflight; time after upload until response headers includes network and server processing, not pure inference. Missing events are not estimated. Retrieval includes polling and suspension. Current references may differ from the last generation.' }, null, 2))
 const generationClockNow = ref(Date.now())
 const generationClockActive = computed(() => typeof generationTiming.value.startedAtEpochMs === 'number' && generationTiming.value.attemptEndedAtEpochMs === undefined)
 watch(generationClockActive, (active, _previous, onCleanup) => {
   generationClockNow.value = Date.now()
   if (!active) return
-  const timer = window.setInterval(() => { generationClockNow.value = Date.now() }, 250)
+  const timer = window.setInterval(() => { generationClockNow.value = Date.now() }, 1000)
   onCleanup(() => window.clearInterval(timer))
 }, { immediate: true })
 const generationClockElapsed = computed(() => {
@@ -190,6 +248,7 @@ function formatGenerationClock(ms: unknown) {
 }
 const diagnosticsCopied = ref(false)
 async function copyDiagnostics() {
+  snapshotUiPerformance()
   try { await navigator.clipboard.writeText(diagnosticsText.value); diagnosticsCopied.value = true; setTimeout(() => { diagnosticsCopied.value = false }, 2000) }
   catch { showToast('Clipboard unavailable. Expand and copy the diagnostics text manually.', 'info') }
 }
@@ -297,6 +356,7 @@ function clearWorkspace() {
   if (loading.value) return
   cancelReferenceImports()
   regionBefore.value = null
+  lastEditInputs.value = null
   prompt.value = ''
   inputImages.value = []
   showAspectRatioDialog.value = false
@@ -310,6 +370,24 @@ function addResultToReferences(base64: string, mimeType: string) {
   }
   inputImages.value = [...inputImages.value, { id: crypto.randomUUID(), base64, mimeType }]
   showToast(t('addedToReferences'), 'success')
+}
+
+// Crop export goes through the reference worker, with explicit add/replace semantics.
+function acceptExtractReference(image: InputImage, replace: boolean) {
+  const index = extractReferenceIndex.value
+  if (replace) {
+    if (index < 0) { showToast('The source reference is no longer available.', 'error'); return }
+    const next = [...inputImages.value]
+    next[index] = image
+    inputImages.value = next
+    showToast('REF ' + (index + 1) + ' replaced with crop. Order unchanged.', 'success')
+  } else {
+    if (inputImages.value.length >= maxReferenceImages.value) {
+      showToast(t('referenceImagesLimitReached').replace('{count}', String(maxReferenceImages.value)), 'error'); return
+    }
+    inputImages.value = [...inputImages.value, image]
+    showToast('Crop added as REF ' + inputImages.value.length + '. Original kept.', 'success')
+  }
 }
 
 // Model catalog full-page view
@@ -391,6 +469,9 @@ function checkBackgroundOnReturn() {
 }
 watch(() => apiKeyStore.geminiKey, () => { checkBackgroundOnReturn() })
 onMounted(() => {
+  syncLayout()
+  layoutMedia?.addEventListener('change', syncLayout)
+  observeUiPerformance()
   document.addEventListener('visibilitychange', checkBackgroundOnReturn)
   window.addEventListener('online', checkBackgroundOnReturn)
   window.addEventListener('focus', checkBackgroundOnReturn)
@@ -406,6 +487,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  layoutMedia?.removeEventListener('change', syncLayout)
+  for (const observer of uiPerformanceObservers) observer.disconnect()
   document.removeEventListener('paste', handlePaste)
   document.removeEventListener('visibilitychange', checkBackgroundOnReturn)
   window.removeEventListener('online', checkBackgroundOnReturn)
@@ -630,7 +713,7 @@ function handleHistorySelect(entry: HistoryEntry) {
     <div class="relative flex-1 flex min-h-0">
       <div v-show="!historyFullPage && !showModelCatalog" class="flex flex-1 min-h-0 min-w-0">
       <!-- Left: Controls -->
-      <aside class="w-80 border-r border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 overflow-y-auto p-4 flex flex-col gap-6 hidden md:flex">
+      <aside v-if="desktopLayout" class="w-80 border-r border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 overflow-y-auto p-4 flex flex-col gap-6 hidden md:flex">
         <GenerationPanel
           ref="desktopGenerationPanel"
           v-model:prompt="prompt"
@@ -664,7 +747,7 @@ function handleHistorySelect(entry: HistoryEntry) {
       <!-- Center: Image display -->
       <main class="flex-1 overflow-y-auto p-4 sm:p-6 flex flex-col">
         <!-- Mobile controls (collapsed) -->
-        <div class="md:hidden mb-4">
+        <div v-if="!desktopLayout" class="md:hidden mb-4">
           <GenerationPanel
             ref="mobileGenerationPanel"
             v-model:prompt="prompt"
@@ -728,10 +811,15 @@ function handleHistorySelect(entry: HistoryEntry) {
           </div>
           <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">Elapsed includes time in the background and local saving; not pure model inference time.</p>
         </div>
-        <details v-if="inputImages.length || Object.keys(generationTiming).length" class="mb-3 rounded-lg border border-gray-200 dark:border-gray-700 p-3 text-xs">
-          <summary class="cursor-pointer font-medium">Generation &amp; Reference Diagnostics · {{ (referenceTotalBytes / 1000000).toFixed(2) }} MB</summary>
+        <details v-if="inputImages.length || lastEditInputs || Object.keys(generationTiming).length" class="mb-3 rounded-lg border border-gray-200 dark:border-gray-700 p-3 text-xs">
+          <summary class="cursor-pointer font-medium">Diagnostics · current REF {{ (referenceTotalBytes / 1000000).toFixed(2) }} MB</summary>
+          <p v-if="lastEditInputs" class="mt-2 text-gray-500 dark:text-gray-400">Last region edit (not current REF): {{ lastEditInputs.kind }} · {{ lastEditInputs.images.length }} images · {{ (lastEditInputs.totalBytes / 1000000).toFixed(2) }} MB before Base64.</p>
+          <div v-if="lastEditInputs" class="mt-1 space-y-1">
+            <p v-for="item in lastEditInputs.images" :key="item.reference">Image {{ item.reference }} · {{ item.role }} · {{ item.mimeType }} · {{ (item.currentBytes / 1000000).toFixed(2) }} MB</p>
+          </div>
           <div class="mt-2 flex flex-wrap gap-2 items-center">
             <button type="button" class="rounded-md border border-gray-300 dark:border-gray-600 px-3 py-2" @click="copyDiagnostics">{{ diagnosticsCopied ? 'Copied' : 'Copy Diagnostics' }}</button>
+            <span class="text-gray-500 dark:text-gray-400">Includes recent local UI long tasks, when supported.</span>
             <span v-if="generationTiming.readyToMinimizeMs !== undefined">Ready to minimize: {{ (Number(generationTiming.readyToMinimizeMs) / 1000).toFixed(2) }} s</span>
           </div>
           <pre class="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all select-all">{{ diagnosticsText }}</pre>
@@ -895,18 +983,19 @@ function handleHistorySelect(entry: HistoryEntry) {
     <Teleport to="body">
       <div v-if="referenceToolsSource" class="fixed inset-0 z-[1100] flex items-center justify-center bg-black/75 p-3" role="dialog" aria-modal="true" aria-label="Reference image tools" @click.self="referenceToolsSource=null" @keydown.esc.stop="referenceToolsSource=null">
         <section class="flex max-h-[90dvh] w-full max-w-sm flex-col gap-2 overflow-y-auto rounded-xl bg-white p-3 text-gray-900 dark:bg-gray-900 dark:text-white">
-          <header class="flex items-center justify-between gap-2"><h2 class="font-semibold">Reference image tools</h2><button type="button" autofocus class="min-h-10 rounded border px-3" @click="referenceToolsSource=null">Close ×</button></header>
+          <header class="flex items-center justify-between gap-2"><h2 class="font-semibold">REF {{ selectedReferenceIndex + 1 }} · Image tools</h2><button type="button" autofocus class="min-h-10 rounded border px-3" @click="referenceToolsSource=null">Close ×</button></header>
           <img :src="'data:'+referenceToolsSource.mimeType+';base64,'+referenceToolsSource.base64" alt="Selected reference" class="mx-auto max-h-[35dvh] max-w-full rounded object-contain" />
-          <button type="button" class="rounded bg-violet-600 px-3 py-3 text-left text-white" @click="useReferenceTool('extract')">Extract Region · free</button>
-          <button type="button" :disabled="!canRegionEdit" class="rounded border border-violet-500 px-3 py-3 text-left disabled:opacity-40" @click="useReferenceTool('edit')">Edit Region · AI</button>
+          <button type="button" class="rounded bg-violet-600 px-3 py-3 text-left text-white" @click="useReferenceTool('extract')">Crop / Extract Region · free</button>
+          <button type="button" :disabled="!canRegionEdit" class="rounded border border-violet-500 px-3 py-3 text-left disabled:opacity-40" @click="useReferenceTool('edit')">Edit selected reference · paid AI</button>
           <p v-if="!canRegionEdit" class="text-xs text-gray-500">Select Gemini Nano Banana 3 to use Edit Region.</p>
           <button type="button" class="rounded border px-3 py-3 text-left" @click="useReferenceTool('layers')">Local Layer Editor · free</button>
+          <p class="text-xs text-gray-500 dark:text-gray-400">Crop creates a new image: add it as the next REF, replace this REF in place, or save it to your device. The source file is not modified. AI editing creates a separate result.</p>
           
         </section>
       </div>
     </Teleport>
     <LocalLayerEditor v-if="showLocalLayers" :open-library="openLocalAssetLibrary" :source="localLayerSource" :source-role="localLayerReference ? 'base' : 'layer'" :references="inputImages" :can-add-reference="inputImages.length < maxReferenceImages" @close="closeLocalLayers" @add-reference="addResultToReferences" />
-    <ExtractRegion v-if="extractSource" :source="extractSource" :can-add-reference="inputImages.length < maxReferenceImages" @close="extractSource=null" @reference="addResultToReferences" />
+    <ExtractRegion v-if="extractSource" :source="extractSource" :source-label="extractReferenceIndex >= 0 ? 'REF ' + (extractReferenceIndex + 1) : 'Current result'" :replace-reference-number="extractReferenceIndex >= 0 ? extractReferenceIndex + 1 : undefined" :next-reference-number="inputImages.length + 1" :smart-compression="autoResizeUploads" :can-add-reference="inputImages.length < maxReferenceImages" @close="extractSource=null" @reference="acceptExtractReference" />
     <RegionEditor v-if="regionSource" :source="regionSource" @close="regionSource = null" @apply="applyRegionEdit" />
 
     <!-- API Key Dialog -->

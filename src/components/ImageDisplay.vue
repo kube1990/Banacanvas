@@ -586,8 +586,8 @@ const isBatchMode = () => (props.batchResults?.length ?? 0) > 0 || (props.batchP
           <button v-for="fmt in (['original', 'png', 'jpg', 'webp'] as const)" :key="fmt" type="button" class="rounded border px-3 py-2" @click="downloadImage(imageBase64, imageMimeType!, imageIdentity, fmt)">{{ fmt === 'original' ? 'Original / stored' : fmt === 'jpg' ? 'JPEG' : fmt.toUpperCase() }}</button>
         </div>
       </details>
-      <button type="button" class="rounded-lg border border-violet-500 px-3 py-2 text-sm text-violet-600 dark:text-violet-300" @click="emit('extractRegion',imageBase64,imageMimeType)">Extract Region</button>
-      <p class="w-full text-xs text-gray-500 dark:text-gray-400">Original / stored preserves received bytes. Quick download icon uses your saved format.</p>
+      <button type="button" class="rounded-lg border border-violet-500 px-3 py-2 text-sm text-violet-600 dark:text-violet-300" @click="emit('extractRegion',imageBase64,imageMimeType)">Crop / Extract Region · free</button>
+      <p class="w-full text-xs text-gray-500 dark:text-gray-400">Tap image for view-only zoom. Crop / Extract Region creates a new reference or file. Original / stored preserves received bytes.</p>
     </div>
     <p v-if="downloadError" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ downloadError }}</p>
     <div class="relative group">
@@ -739,6 +739,7 @@ const isBatchMode = () => (props.batchResults?.length ?? 0) > 0 || (props.batchP
         {{ fullscreenIndex + 1 }} / {{ navigableResults.length }}
       </div>
 
+      <p class="pointer-events-none absolute top-4 left-4 max-w-[55%] rounded bg-black/60 px-2 py-1 text-xs text-white">View zoom only · image and references unchanged</p>
       <!-- Zoom level indicator (click to reset view) -->
       <button
         v-if="isViewTransformed"

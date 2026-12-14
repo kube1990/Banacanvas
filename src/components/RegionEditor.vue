@@ -4,11 +4,13 @@ import type { InputImage } from '../types'
 import ReferenceUrlImport from './ReferenceUrlImport.vue'
 import { readReferenceBlob } from '../referenceUrl'
 import type { AssetInfo } from '../assetLibrary'
+import ReferenceThumbnail from './ReferenceThumbnail.vue'
+import { allowFeedbackPaint, referenceBytes } from '../referenceUpload'
 
 const props = defineProps<{ source: { base64: string; mimeType: string } }>()
 const emit = defineEmits<{
   (e: 'close'): void
-  (e: 'apply', payload: { annotated: string; instruction: string; width: number; height: number; references: InputImage[]; nativeMask?: { base: string; mask: string } }): void
+  (e: 'apply', payload: { annotated: string; annotationMimeType: string; instruction: string; width: number; height: number; references: InputImage[]; nativeMask?: { base: string; mask: string } }): void
 }>()
 type Point = { x: number; y: number }
 type Stroke = { tool: 'brush' | 'eraser' | 'rectangle'; points: Point[]; size: number }
@@ -17,6 +19,14 @@ const overlay = ref<HTMLCanvasElement | null>(null)
 const tool = ref<Stroke['tool']>('brush')
 const size = ref(35)
 const instruction = ref('')
+const preparing = ref(false)
+// The marked image is a visual guide, not a pixel-exact mask. Preserve the exact base separately.
+const compactAnnotation = ref(true)
+let redrawFrame = 0
+function scheduleRedraw() {
+  if (!redrawFrame) redrawFrame = requestAnimationFrame(() => { redrawFrame = 0; redraw() })
+}
+function cancelRedraw() { if (redrawFrame) cancelAnimationFrame(redrawFrame); redrawFrame = 0 }
 const references = ref<InputImage[]>([])
 const readingFiles = ref(false)
 const fileInput = ref<HTMLInputElement | null>(null)
@@ -33,7 +43,7 @@ const filteredAssets = computed(() => {
   return assets.value.filter(a => !q || (a.name + ' ' + a.category).toLowerCase().includes(q))
 })
 async function showAssets() {
-  if (readingFiles.value || urlBusy.value || loadingAssets.value) return
+  if (preparing.value || readingFiles.value || urlBusy.value || loadingAssets.value) return
   referenceMode.value = 'library'
   loadingAssets.value = true
   assetError.value = ''
@@ -46,7 +56,7 @@ async function showAssets() {
   } finally { loadingAssets.value = false }
 }
 async function addAsset(id: string) {
-  if (readingFiles.value || urlBusy.value || references.value.length >= 12) return
+  if (preparing.value || readingFiles.value || urlBusy.value || references.value.length >= 12) return
   readingFiles.value = true
   assetError.value = ''
   try {
@@ -58,13 +68,13 @@ async function addAsset(id: string) {
   } finally { readingFiles.value = false }
 }
 function addReference(image: InputImage) {
-  if (!disposed && references.value.length < 12) references.value = [...references.value, image]
+  if (!disposed && !preparing.value && references.value.length < 12) references.value = [...references.value, image]
 }
 async function addReferenceFiles(e: Event) {
   const input = e.target as HTMLInputElement
   const files = Array.from(input.files ?? [])
   input.value = ''
-  if (!files.length || readingFiles.value || urlBusy.value) return
+  if (!files.length || preparing.value || readingFiles.value || urlBusy.value) return
   error.value = ''
   readingFiles.value = true
   try {
@@ -78,7 +88,7 @@ const undone = ref<Stroke[]>([])
 const active = ref<Stroke | null>(null)
 let pointerId: number | null = null
 const sourceUrl = computed(() => 'data:' + props.source.mimeType + ';base64,' + props.source.base64)
-const canApply = computed(() => ready.value && !readingFiles.value && !urlBusy.value && !active.value && strokes.value.some(s => s.tool !== 'eraser') && !!instruction.value.trim())
+const canApply = computed(() => ready.value && !preparing.value && !readingFiles.value && !urlBusy.value && !active.value && strokes.value.some(s => s.tool !== 'eraser') && !!instruction.value.trim())
 
 function initialize() {
   if (!image.value || !overlay.value || !image.value.naturalWidth) return
@@ -124,7 +134,7 @@ function point(e: PointerEvent): Point {
   return { x: Math.max(0, Math.min(c.width,(e.clientX-r.left)*c.width/r.width)), y: Math.max(0, Math.min(c.height,(e.clientY-r.top)*c.height/r.height)) }
 }
 function start(e: PointerEvent) {
-  if (!ready.value || active.value || (e.pointerType === 'mouse' && e.button !== 0)) return
+  if (!ready.value || preparing.value || active.value || (e.pointerType === 'mouse' && e.button !== 0)) return
   const c = overlay.value!
   pointerId = e.pointerId
   c.setPointerCapture(e.pointerId)
@@ -136,11 +146,12 @@ function move(e: PointerEvent) {
   const p = point(e)
   if (active.value.tool === 'rectangle') active.value.points.splice(1,1,p)
   else active.value.points.push(p)
-  redraw()
+  scheduleRedraw()
 }
 function finish(e: PointerEvent) {
   if (!active.value || e.pointerId !== pointerId) return
   move(e)
+  cancelRedraw()
   strokes.value.push(active.value)
   active.value = null
   pointerId = null
@@ -149,62 +160,86 @@ function finish(e: PointerEvent) {
 }
 function cancelStroke(e: PointerEvent) {
   if (e.pointerId !== pointerId) return
+  cancelRedraw()
   active.value = null; pointerId = null; redraw()
 }
-function undo() { const s = strokes.value.pop(); if (s) undone.value.push(s); redraw() }
-function redo() { const s = undone.value.pop(); if (s) strokes.value.push(s); redraw() }
-function clear() { strokes.value = []; undone.value = []; redraw() }
+function undo() { if (preparing.value) return; const s = strokes.value.pop(); if (s) undone.value.push(s); redraw() }
+function redo() { if (preparing.value) return; const s = undone.value.pop(); if (s) strokes.value.push(s); redraw() }
+function clear() { if (preparing.value) return; strokes.value = []; undone.value = []; redraw() }
 const error = ref('')
-function apply(mode: 'annotated' | 'native') {
+function encodeCanvas(canvas: HTMLCanvasElement, mimeType: string): Promise<{ base64: string; mimeType: string }> {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(blob => {
+      if (!blob || blob.type !== mimeType) { reject(new Error('Unable to encode ' + mimeType)); return }
+      const reader = new FileReader()
+      reader.onload = () => { const url = String(reader.result); resolve({ base64: url.slice(url.indexOf(',') + 1), mimeType: blob.type }) }
+      reader.onerror = reader.onabort = () => reject(new Error('Image encoding failed'))
+      reader.readAsDataURL(blob)
+    }, mimeType, mimeType === 'image/jpeg' ? 0.95 : undefined)
+  })
+}
+async function apply(mode: 'annotated' | 'native') {
   if (!canApply.value || !image.value || !overlay.value) return
-  const mask = overlay.value
-  const maskCtx = mask.getContext('2d')
-  if (!maskCtx) return
-  const pixels = maskCtx.getImageData(0,0,mask.width,mask.height).data
-  let selected = false
-  for (let i = 3; i < pixels.length; i += 4) { if (pixels[i] > 0) { selected = true; break } }
-  if (!selected) { error.value = 'Mark a region first.'; return }
-  if (mode === 'native') {
-    if (Math.min(mask.width, mask.height) < 512) { error.value = 'Native mask requires both image dimensions to be at least 512 pixels. No request sent.'; return }
-    if (references.value.length) { error.value = 'Native binary mask requires no additional references. Use annotated edit for those.'; return }
-    const baseCanvas = document.createElement('canvas')
-    baseCanvas.width = mask.width; baseCanvas.height = mask.height
-    const baseCtx = baseCanvas.getContext('2d')
-    const maskCanvas = document.createElement('canvas')
-    maskCanvas.width = mask.width; maskCanvas.height = mask.height
-    const binaryCtx = maskCanvas.getContext('2d')
-    if (!baseCtx || !binaryCtx) { error.value = 'Unable to prepare native mask.'; return }
-    baseCtx.fillStyle = '#ffffff'; baseCtx.fillRect(0,0,mask.width,mask.height)
-    baseCtx.drawImage(image.value,0,0,mask.width,mask.height)
-    const binary = binaryCtx.createImageData(mask.width,mask.height)
-    let white = 0
-    for (let i=0; i<pixels.length; i+=4) {
-      const v = pixels[i+3]! >= 128 ? 255 : 0
-      binary.data[i] = v; binary.data[i+1] = v; binary.data[i+2] = v; binary.data[i+3] = 255
-      if (v) white++
+  if (mode === 'native' && references.value.length) { error.value = 'Native binary mask requires no additional references. Use annotated edit for those.'; return }
+  const refSnapshot = references.value.map(r => ({ ...r }))
+  const promptSnapshot = instruction.value.trim()
+  const compact = compactAnnotation.value
+  const scratch: HTMLCanvasElement[] = []
+  preparing.value = true
+  error.value = ''
+  try {
+    await allowFeedbackPaint()
+    if (disposed || !image.value || !overlay.value) return
+    cancelRedraw(); redraw()
+    const mask = overlay.value
+    const maskCtx = mask.getContext('2d')
+    if (!maskCtx) throw new Error('Mask canvas unavailable.')
+    const pixels = maskCtx.getImageData(0,0,mask.width,mask.height).data
+    let selected = false
+    for (let i = 3; i < pixels.length; i += 4) { if (pixels[i] > 0) { selected = true; break } }
+    if (!selected) throw new Error('Mark a region first.')
+    if (mode === 'native') {
+      if (Math.min(mask.width, mask.height) < 512) throw new Error('Native mask requires both image dimensions to be at least 512 pixels. No request sent.')
+      const baseCanvas = document.createElement('canvas'); scratch.push(baseCanvas)
+      baseCanvas.width = mask.width; baseCanvas.height = mask.height
+      const baseCtx = baseCanvas.getContext('2d')
+      const maskCanvas = document.createElement('canvas'); scratch.push(maskCanvas)
+      maskCanvas.width = mask.width; maskCanvas.height = mask.height
+      const binaryCtx = maskCanvas.getContext('2d')
+      if (!baseCtx || !binaryCtx) throw new Error('Unable to prepare native mask.')
+      baseCtx.fillStyle = '#ffffff'; baseCtx.fillRect(0,0,mask.width,mask.height)
+      baseCtx.drawImage(image.value,0,0,mask.width,mask.height)
+      const binary = binaryCtx.createImageData(mask.width,mask.height)
+      let white = 0
+      for (let i=0; i<pixels.length; i+=4) {
+        const v = pixels[i+3]! >= 128 ? 255 : 0
+        binary.data[i] = v; binary.data[i+1] = v; binary.data[i+2] = v; binary.data[i+3] = 255
+        if (v) white++
+      }
+      if (!white || white === mask.width * mask.height) throw new Error('Mark a nonempty region, leaving some protected pixels.')
+      binaryCtx.putImageData(binary,0,0)
+      const base = await encodeCanvas(baseCanvas, 'image/png')
+      const binaryMask = await encodeCanvas(maskCanvas, 'image/png')
+      if (!disposed) emit('apply', { annotated: '', annotationMimeType: 'image/png', instruction: promptSnapshot, width: mask.width, height: mask.height, references: [], nativeMask: { base: base.base64, mask: binaryMask.base64 } })
+      return
     }
-    if (!white || white === mask.width * mask.height) { error.value = 'Mark a nonempty region, leaving some protected pixels.'; return }
-    binaryCtx.putImageData(binary,0,0)
-    const base = baseCanvas.toDataURL('image/png').split(',')[1]
-    const binaryMask = maskCanvas.toDataURL('image/png').split(',')[1]
-    if (!base || !binaryMask) { error.value = 'Unable to encode PNG mask.'; return }
-    emit('apply', { annotated: '', instruction: instruction.value.trim(), width: mask.width, height: mask.height, references: [], nativeMask: { base, mask: binaryMask } })
-    return
-  }
-  const canvas = document.createElement('canvas')
-  canvas.width = mask.width; canvas.height = mask.height
-  const ctx = canvas.getContext('2d')
-  if (!ctx) return
-  ctx.drawImage(image.value,0,0,canvas.width,canvas.height)
-  ctx.globalAlpha = 0.42
-  ctx.drawImage(mask,0,0)
-  const annotated = canvas.toDataURL('image/png').split(',')[1]
-  if (!annotated) { error.value = 'Unable to prepare annotation.'; return }
-  emit('apply', { annotated, instruction: instruction.value.trim(), width: image.value.naturalWidth, height: image.value.naturalHeight, references: references.value.map(r => ({ ...r })) })
+    const canvas = document.createElement('canvas'); scratch.push(canvas)
+    canvas.width = mask.width; canvas.height = mask.height
+    const ctx = canvas.getContext('2d')
+    if (!ctx) throw new Error('Unable to prepare annotated image.')
+    if (compact) { ctx.fillStyle = '#ffffff'; ctx.fillRect(0,0,canvas.width,canvas.height) }
+    ctx.drawImage(image.value,0,0,canvas.width,canvas.height)
+    ctx.globalAlpha = 0.42
+    ctx.drawImage(mask,0,0)
+    const width = image.value.naturalWidth, height = image.value.naturalHeight
+    const annotated = await encodeCanvas(canvas, compact ? 'image/jpeg' : 'image/png')
+    if (!disposed) emit('apply', { annotated: annotated.base64, annotationMimeType: annotated.mimeType, instruction: promptSnapshot, width, height, references: refSnapshot })
+  } catch (e) { if (!disposed) error.value = e instanceof Error ? e.message : String(e) }
+  finally { for (const canvas of scratch) canvas.width = canvas.height = 0; preparing.value = false }
 }
 function onKey(e: KeyboardEvent) { if (e.key === 'Escape') { e.stopPropagation(); emit('close') } }
 onMounted(() => { document.addEventListener('keydown',onKey,true); if (image.value?.complete) initialize() })
-onBeforeUnmount(() => { disposed = true; document.removeEventListener('keydown',onKey,true) })
+onBeforeUnmount(() => { disposed = true; cancelRedraw(); document.removeEventListener('keydown',onKey,true) })
 </script>
 
 <template>
@@ -215,7 +250,8 @@ onBeforeUnmount(() => { disposed = true; document.removeEventListener('keydown',
           <h2 class="text-lg font-semibold">Edit Region — Nano Banana 3</h2>
           <button type="button" class="rounded bg-gray-700 px-3 py-2" @click="emit('close')">Close</button>
         </header>
-        <p class="text-sm text-gray-300">Mark the edit area. AI may also change unmarked areas.</p>
+        <p class="text-sm text-gray-300">1. Mark the target area. 2. Add optional technical references. 3. Write the instruction and choose a paid edit. AI may also change unmarked areas.</p>
+        <p class="text-xs text-gray-400">Edit target: {{ image?.naturalWidth || '…' }} × {{ image?.naturalHeight || '…' }} px · {{ (referenceBytes(source.base64)/1000000).toFixed(2) }} MB. The original is kept separately.</p>
         <div class="flex flex-wrap items-center gap-2 text-sm">
           <button v-for="name in (['brush','rectangle','eraser'] as const)" :key="name" type="button" :disabled="!!active" class="rounded px-3 py-2 capitalize" :class="tool === name ? 'bg-violet-600' : 'bg-gray-700'" @click="tool = name">{{ name }}</button>
           <label class="flex items-center gap-2">Size <input v-model.number="size" type="range" min="5" max="90" class="w-24" /></label>
@@ -230,16 +266,17 @@ onBeforeUnmount(() => { disposed = true; document.removeEventListener('keydown',
           </div>
         </div>
         <div class="rounded-lg border border-gray-700 p-3">
-          <div class="mb-2 text-sm font-medium">Technical references ({{ references.length }}/12)</div>
+          <div class="mb-2 text-sm font-medium">Technical references ({{ references.length }}/12) · Image 3 onward</div>
           
           <div class="flex flex-wrap gap-2">
             <div v-for="item in references" :key="item.id" class="relative">
-              <img :src="`data:${item.mimeType};base64,${item.base64}`" alt="Technical reference" class="h-16 w-16 rounded object-contain bg-gray-800" />
-              <button type="button" class="absolute right-0 top-0 rounded bg-gray-900 px-1 text-white" aria-label="Remove reference" @click="references = references.filter(r => r.id !== item.id)">×</button>
+              <div class="h-16 w-16 overflow-hidden rounded bg-gray-800"><ReferenceThumbnail :image="item" /></div>
+              <span class="block text-[10px] text-gray-400">{{ (referenceBytes(item.base64)/1000000).toFixed(2) }} MB</span>
+              <button type="button" class="absolute right-0 top-0 rounded bg-gray-900 px-1 text-white" aria-label="Remove reference" :disabled="preparing" @click="references = references.filter(r => r.id !== item.id)">×</button>
             </div>
           </div>
           <div v-if="references.length < 12" class="mt-2">
-            <button type="button" class="w-full rounded bg-gray-700 px-3 py-2 text-sm font-medium" :aria-expanded="referencePanelOpen" :disabled="readingFiles || urlBusy" @click="referencePanelOpen = !referencePanelOpen">+ Add Reference {{ referencePanelOpen ? '▴' : '▾' }}</button>
+            <button type="button" class="w-full rounded bg-gray-700 px-3 py-2 text-sm font-medium" :aria-expanded="referencePanelOpen" :disabled="preparing || readingFiles || urlBusy" @click="referencePanelOpen = !referencePanelOpen">+ Add Reference {{ referencePanelOpen ? '▴' : '▾' }}</button>
             <div v-if="referencePanelOpen" class="mt-2 space-y-2">
               <div class="flex gap-1 text-xs">
                 <button type="button" class="flex-1 rounded px-2 py-2" :class="referenceMode === 'upload' ? 'bg-violet-600' : 'bg-gray-700'" :disabled="readingFiles || urlBusy" @click="referenceMode = 'upload'">Upload</button>
@@ -248,7 +285,7 @@ onBeforeUnmount(() => { disposed = true; document.removeEventListener('keydown',
               </div>
               <div v-if="referenceMode === 'upload'">
                 <input ref="fileInput" type="file" accept="image/jpeg,image/png,image/webp" multiple class="hidden" :disabled="readingFiles" @change="addReferenceFiles" />
-                <button type="button" class="w-full rounded border border-gray-500 px-3 py-3 text-sm disabled:opacity-40" :disabled="readingFiles" @click="fileInput?.click()">{{ readingFiles ? 'Reading…' : 'Choose images from device' }}</button>
+                <button type="button" class="w-full rounded border border-gray-500 px-3 py-3 text-sm disabled:opacity-40" :disabled="preparing || readingFiles" @click="fileInput?.click()">{{ readingFiles ? 'Reading…' : 'Choose images from device' }}</button>
               </div>
               <div v-else-if="referenceMode === 'library'" class="space-y-2">
                 <input v-model="assetSearch" type="search" placeholder="Search saved assets" aria-label="Search saved assets" class="w-full rounded border border-gray-600 bg-gray-800 px-2 py-2 text-sm" />
@@ -263,13 +300,16 @@ onBeforeUnmount(() => { disposed = true; document.removeEventListener('keydown',
                 </div>
                 <p v-if="assetError" role="alert" class="text-xs text-red-300">{{ assetError }}</p>
               </div>
-              <ReferenceUrlImport v-else :disabled="readingFiles" @add="addReference" @busy="urlBusy = $event" />
+              <ReferenceUrlImport v-else :disabled="preparing || readingFiles" @add="addReference" @busy="urlBusy = $event" />
               <p class="text-xs text-gray-400">JPEG / PNG / WebP · max 4 MB each.</p>
             </div>
           </div>
         </div>
-        <textarea v-model="instruction" rows="3" placeholder="Describe the change to the marked area..." class="w-full rounded-lg border border-gray-600 bg-gray-800 p-3 text-sm" />
+        <textarea v-model="instruction" :disabled="preparing" rows="3" placeholder="Describe the change to the marked area..." class="w-full rounded-lg border border-gray-600 bg-gray-800 p-3 text-sm" />
         <p v-if="error" role="alert" class="text-sm text-red-300">{{ error }}</p>
+        <label class="flex items-start gap-2 text-xs text-gray-300"><input v-model="compactAnnotation" type="checkbox" :disabled="preparing" class="mt-0.5 accent-violet-600" /> Compact marked guide (JPEG 95%, same editor resolution; white background if transparent). Uncheck for PNG. Original target and technical references are not recompressed.</label>
+        <p class="text-xs text-gray-400">Annotated Edit sends {{ references.length + 2 }} images: original (Image 1), marked guide (Image 2), then technical references. Original + technical refs: {{ ((referenceBytes(source.base64)+references.reduce((sum,item)=>sum+referenceBytes(item.base64),0))/1000000).toFixed(2) }} MB before guide and Base64 overhead.</p>
+        <p v-if="preparing" role="status" class="text-sm text-violet-200">Preparing edit locally… no request until encoding completes.</p>
         <button type="button" :disabled="!canApply" class="rounded-lg bg-violet-600 px-4 py-3 font-semibold disabled:opacity-40" @click="apply('annotated')">Apply Annotated Edit (1 paid request)</button>
         <button type="button" :disabled="!canApply || references.length > 0" class="rounded-lg border border-violet-400 px-4 py-3 font-semibold text-violet-200 disabled:opacity-40" @click="apply('native')">Native Hard Mask (experimental · 1 paid request)</button>
         <p class="text-xs text-gray-400">Native mask uses matching opaque PNGs at the editor resolution (each side 512–2048 px), no extra references. Transparency is flattened on white. API support and unchanged outside pixels are not guaranteed. No fallback request.</p>
