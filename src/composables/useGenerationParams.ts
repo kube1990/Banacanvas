@@ -126,7 +126,7 @@ export function useGenerationParams() {
     batchSize: persisted.config.batchSize ?? 1,
   }, persistedModel, persisted.modelId))
   const downloadFormat = ref<DownloadFormat>(persisted.downloadFormat ?? 'png')
-  const suggestAspectRatio = ref(localStorage.getItem(SUGGEST_ASPECT_RATIO_KEY) !== 'false')
+  const suggestAspectRatio = ref(localStorage.getItem(SUGGEST_ASPECT_RATIO_KEY) === 'true')
 
   watch([selectedProvider, selectedModel, config, downloadFormat], () => {
     localStorage.setItem(PARAMS_KEY, JSON.stringify({

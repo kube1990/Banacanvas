@@ -55,7 +55,7 @@ describe('loading persisted params', () => {
       batchSize: 1,
     })
     expect(params.downloadFormat.value).toBe('png')
-    expect(params.suggestAspectRatio.value).toBe(true)
+    expect(params.suggestAspectRatio.value).toBe(false)
   })
 
   it.each([GPT_IMAGE_2_5_FLARE_MODEL, GPT_IMAGE_2_6_FLARE_MODEL, GPT_IMAGE_2_6_SUNBURST_MODEL]
@@ -119,6 +119,11 @@ describe('loading persisted params', () => {
 
     expect(useGenerationParams().downloadFormat.value).toBe('jpg')
     expect(localStorage.getItem('banacanvas-download-format')).toBeNull()
+  })
+
+  it('retains an explicitly enabled aspect-ratio suggestion preference', () => {
+    localStorage.setItem('banacanvas-suggest-aspect-ratio', 'true')
+    expect(useGenerationParams().suggestAspectRatio.value).toBe(true)
   })
 
   it('reads the aspect-ratio suggestion preference', () => {

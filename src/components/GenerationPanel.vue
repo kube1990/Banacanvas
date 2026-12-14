@@ -33,6 +33,7 @@ const selectedModel = defineModel<ModelOption>('model', { required: true })
 const selectedProvider = defineModel<Provider>('provider', { required: true })
 const inputImages = defineModel<InputImage[]>('inputImages', { default: () => [] })
 const autoResizeUploads = defineModel<boolean>('autoResizeUploads', { default: true })
+const resizeAsPng = defineModel<boolean>('resizeAsPng', { default: false })
 
 const emit = defineEmits<{
   (e: 'generate'): void
@@ -268,13 +269,6 @@ function onGripCancel(event: PointerEvent) {
     <div>
       <div class="flex items-center justify-between mb-1">
         <label class="block text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('model') }}</label>
-        <button
-          type="button"
-          class="text-xs font-medium text-violet-600 dark:text-violet-400 hover:text-violet-700 dark:hover:text-violet-300 transition-colors cursor-pointer"
-          @click="emit('openModelCatalog')"
-        >
-          {{ t('viewAllModels') }} →
-        </button>
       </div>
       <GroupedModelSelector v-if="selectedProvider === 'openrouter' || selectedProvider === 'vercel'" :key="selectedProvider" v-model="selectedModel" :models="filteredModels" />
       <Listbox v-else v-model="selectedModel">
@@ -443,10 +437,18 @@ function onGripCancel(event: PointerEvent) {
         <span aria-hidden="true" class="h-4 w-4 animate-spin rounded-full border-2 border-current border-r-transparent"></span>
         Preparing reference images…
       </p>
-      <label v-if="canAddMore" class="mb-2 flex items-start gap-2 text-xs text-gray-600 dark:text-gray-300">
-        <input v-model="autoResizeUploads" type="checkbox" class="mt-0.5 accent-violet-600" :disabled="importingReferences" />
-        <span>Smart reference compression · 1600 px<br /><span class="text-gray-500 dark:text-gray-400">Large opaque PNGs → JPEG 95%; transparency stays PNG. Original files unchanged.</span></span>
-      </label>
+      <details class="mb-2 rounded border border-gray-300 p-2 text-xs dark:border-gray-700">
+        <summary class="cursor-pointer font-medium">Reference quality · {{ autoResizeUploads ? 'Smart 1600 / JPEG 95%' : 'Original' }}</summary>
+        <label class="mt-2 flex items-start gap-2">
+          <input v-model="autoResizeUploads" type="checkbox" class="mt-0.5 accent-violet-600" :disabled="importingReferences" />
+          <span>Smart compression of new local PNGs over 1600 px. Opaque → JPEG 95%; transparent → PNG. Source files unchanged.</span>
+        </label>
+        <label class="mt-2 flex items-start gap-2">
+          <input v-model="resizeAsPng" type="checkbox" class="mt-0.5 accent-violet-600" :disabled="referenceImagesBusy" />
+          <span>Use PNG for manually approved resizing.</span>
+        </label>
+        <p class="mt-2 text-gray-500 dark:text-gray-400">For exact originals, turn off Smart and decline the optional resize dialog.</p>
+      </details>
       <p v-if="inputImages.length && referenceTotalBytes !== undefined" class="mb-2 text-xs text-gray-500 dark:text-gray-400">Reference payload: {{ (referenceTotalBytes / 1000000).toFixed(2) }} MB · before Base64 overhead</p>
       <!-- Upload zone -->
       <div

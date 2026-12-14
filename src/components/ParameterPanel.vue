@@ -10,7 +10,6 @@ import { useI18n } from '../composables/useI18n'
 const props = defineProps<{ modelId: string; provider: Provider; notifyOnEnd: boolean; suggestAspectRatio: boolean }>()
 const config = defineModel<GenerationConfig>({ required: true })
 const downloadFormat = defineModel<DownloadFormat>('downloadFormat', { required: true })
-const resizeAsPng = defineModel<boolean>('resizeAsPng', { required: true })
 
 defineEmits<{
   (e: 'notify-change', value: boolean): void
@@ -207,33 +206,7 @@ const referenceSizeEstimate = computed(() => props.provider === 'openrouter' || 
       </div>
     </div>
 
-    <!-- Native object segmentation is a prompt-driven transparent image request. -->
-    <div v-if="supportsNativeBackground" class="rounded-lg border border-gray-300 dark:border-gray-700 p-3 space-y-2">
-      <div class="text-sm font-medium">Image Tools · Object Segmentation (experimental)</div>
-      <p class="text-xs text-gray-500 dark:text-gray-400">Select a reference photo, then describe one object to extract onto a transparent background. The model may regenerate details; this is not a pixel-exact mask.</p>
-      <button type="button" class="rounded-md bg-violet-600 px-3 py-2 text-xs font-medium text-white cursor-pointer" @click="config = { ...config, imageBackground: 'transparent', googleSearch: false, googleImageSearch: false, batchSize: 1, thinkingLevel: 'MEDIUM' }; downloadFormat = 'png'">Prepare segmentation</button>
-      <p class="text-xs text-gray-500 dark:text-gray-400">Preset only; no request is sent until Generate. Example: Extract only the object, preserving its canvas position, scale and visible detail. Remove everything else.</p>
-      <p v-if="config.imageBackground === 'transparent'" class="text-xs text-gray-500 dark:text-gray-400">Native PNG requested. Use Download original to preserve alpha and source bytes. Auto restores the existing generation route.</p>
-    </div>
-
-    <!-- Seed (supported image models) -->
-    <div v-if="supportsSeedParameter(props.modelId)">
-      <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2" for="generation-seed">
-        {{ t('seed') }}
-      </label>
-      <input
-        id="generation-seed"
-        type="number"
-        step="1"
-        :value="config.seed"
-        :placeholder="t('seedRandom')"
-        class="w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 px-3 py-1.5 text-sm text-gray-900 dark:text-gray-100 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-violet-500"
-        @change="setSeed"
-      />
-      <p class="mt-1.5 text-xs text-gray-400 dark:text-gray-500">
-        {{ t('seedHint') }}
-      </p>
-    </div>
+    <p v-if="supportsNativeBackground && config.imageBackground === 'transparent'" class="text-xs text-gray-500 dark:text-gray-400">Native PNG requested. Use original download to preserve alpha. For targeted object extraction, use Extract RGBA.</p>
 
     <!-- Thinking Level (Gemini only) -->
     <div v-if="props.provider === 'gemini'">
@@ -391,6 +364,28 @@ const referenceSizeEstimate = computed(() => props.provider === 'openrouter' || 
       </p>
     </div>
 
+    <details class="rounded-lg border border-gray-300 p-3 space-y-4 dark:border-gray-700">
+      <summary class="cursor-pointer text-sm font-medium">Advanced settings</summary>
+    <!-- Seed (supported image models) -->
+    <div v-if="supportsSeedParameter(props.modelId)">
+      <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2" for="generation-seed">
+        {{ t('seed') }}
+      </label>
+      <input
+        id="generation-seed"
+        type="number"
+        step="1"
+        :value="config.seed"
+        :placeholder="t('seedRandom')"
+        class="w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 px-3 py-1.5 text-sm text-gray-900 dark:text-gray-100 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-violet-500"
+        @change="setSeed"
+      />
+      <p class="mt-1.5 text-xs text-gray-400 dark:text-gray-500">
+        {{ t('seedHint') }}
+      </p>
+    </div>
+
+
     <!-- Download Format -->
     <div>
       <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
@@ -411,31 +406,6 @@ const referenceSizeEstimate = computed(() => props.provider === 'openrouter' || 
           {{ fmt === 'png' ? t('formatPng') : fmt === 'jpg' ? t('formatJpg') : t('formatWebp') }}
         </button>
       </div>
-    </div>
-
-    <!-- Reference Image Resize Format -->
-    <div class="flex items-center justify-between">
-      <label for="resize-images-as-png" class="text-sm font-medium text-gray-700 dark:text-gray-300">
-        {{ t('resizeImagesAsPng') }}
-      </label>
-      <button
-        id="resize-images-as-png"
-        type="button"
-        role="switch"
-        :aria-checked="resizeAsPng"
-        @click="resizeAsPng = !resizeAsPng"
-        :class="[
-          'relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-violet-500 focus:ring-offset-2 dark:focus:ring-offset-gray-900',
-          resizeAsPng ? 'bg-violet-600' : 'bg-gray-300 dark:bg-gray-700',
-        ]"
-      >
-        <span
-          :class="[
-            'pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out',
-            resizeAsPng ? 'translate-x-4' : 'translate-x-0',
-          ]"
-        />
-      </button>
     </div>
 
     <!-- Notify on Completion -->
@@ -479,5 +449,6 @@ const referenceSizeEstimate = computed(() => props.provider === 'openrouter' || 
         />
       </button>
     </div>
+    </details>
   </div>
 </template>

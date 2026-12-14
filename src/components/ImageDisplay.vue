@@ -387,9 +387,12 @@ const isBatchMode = () => (props.batchResults?.length ?? 0) > 0 || (props.batchP
             @click="openFullscreen(item.imageBase64, item.imageMimeType, index)"
           />
           <div class="flex flex-wrap gap-1 p-2 text-xs">
-            <button type="button" class="rounded border border-gray-400 px-2 py-1 cursor-pointer" @click="downloadImage(item.imageBase64!, item.imageMimeType!, item.identity, 'original')">Original / stored</button>
-            <button type="button" class="rounded border border-gray-400 px-2 py-1 cursor-pointer" @click="downloadImage(item.imageBase64!, item.imageMimeType!, item.identity, 'png')">PNG</button>
-            <button type="button" class="rounded border border-gray-400 px-2 py-1 cursor-pointer" @click="downloadImage(item.imageBase64!, item.imageMimeType!, item.identity, 'webp')">WebP</button>
+            <details class="text-xs">
+              <summary class="cursor-pointer rounded border px-2 py-1">Download ▾</summary>
+              <div class="mt-1 flex flex-col gap-1">
+                <button v-for="fmt in (['original', 'png', 'jpg', 'webp'] as const)" :key="fmt" type="button" class="rounded border px-2 py-1 text-left" @click="downloadImage(item.imageBase64!, item.imageMimeType!, item.identity, fmt)">{{ fmt === 'original' ? 'Original / stored' : fmt === 'jpg' ? 'JPEG' : fmt.toUpperCase() }}</button>
+              </div>
+            </details>
             <button type="button" class="rounded border border-violet-500 px-2 py-1 text-violet-600 dark:text-violet-300" @click="emit('extractRegion',item.imageBase64!,item.imageMimeType!)">Extract</button>
           </div>
           <div class="absolute top-1 right-1 flex gap-1 opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 transition-opacity">
@@ -507,11 +510,14 @@ const isBatchMode = () => (props.batchResults?.length ?? 0) > 0 || (props.batchP
   <!-- Image display -->
   <div v-else-if="imageBase64" class="flex flex-col gap-3">
     <div v-if="imageMimeType" class="flex flex-wrap gap-2 items-center">
-      <button type="button" class="rounded-lg bg-violet-600 px-3 py-2 text-sm font-medium text-white cursor-pointer" @click="downloadImage(imageBase64, imageMimeType, imageIdentity, 'original')">Download original / stored file</button>
-      <button type="button" class="rounded-lg border border-gray-400 px-3 py-2 text-sm cursor-pointer" @click="downloadImage(imageBase64, imageMimeType, imageIdentity, 'png')">PNG</button>
-      <button type="button" class="rounded-lg border border-gray-400 px-3 py-2 text-sm cursor-pointer" @click="downloadImage(imageBase64, imageMimeType, imageIdentity, 'webp')">WebP</button>
+      <details class="text-sm">
+        <summary class="cursor-pointer rounded-lg bg-violet-600 px-3 py-2 font-medium text-white">Download ▾</summary>
+        <div class="mt-1 flex flex-wrap gap-1">
+          <button v-for="fmt in (['original', 'png', 'jpg', 'webp'] as const)" :key="fmt" type="button" class="rounded border px-3 py-2" @click="downloadImage(imageBase64, imageMimeType!, imageIdentity, fmt)">{{ fmt === 'original' ? 'Original / stored' : fmt === 'jpg' ? 'JPEG' : fmt.toUpperCase() }}</button>
+        </div>
+      </details>
       <button type="button" class="rounded-lg border border-violet-500 px-3 py-2 text-sm text-violet-600 dark:text-violet-300" @click="emit('extractRegion',imageBase64,imageMimeType)">Extract Region</button>
-      <p class="w-full text-xs text-gray-500 dark:text-gray-400">Original / stored: no conversion. Older history may contain compressed WebP only.</p>
+      <p class="w-full text-xs text-gray-500 dark:text-gray-400">Original / stored preserves received bytes. Quick download icon uses your saved format.</p>
     </div>
     <p v-if="downloadError" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ downloadError }}</p>
     <div class="relative group">

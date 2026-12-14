@@ -415,7 +415,7 @@ onBeforeUnmount(() => {
 })
 
 async function handleGenerate() {
-  if (loading.value || referenceImagesBusy.value || regionSource.value || extractSource.value || showLocalLayers.value || referenceToolsSource.value) return
+  if (nativePreparing.value || loading.value || referenceImagesBusy.value || regionSource.value || extractSource.value || showLocalLayers.value || referenceToolsSource.value) return
   const provider = selectedModel.value.provider
   if (!apiKeyStore.hasKeyFor(provider)) {
     showApiKeyDialog.value = true
@@ -431,7 +431,7 @@ async function handleGenerate() {
 }
 
 // Native tools are explicit; all single Nano Banana 3 requests use the recoverable background transport.
-const nativeInstruction = ref('')
+const nativeUseToolPrompt = ref(false)
 const nativeSourceChoice = ref<'result' | 'reference'>('result')
 const nativeUpscaleSize = ref<'2K' | '4K' | '8K'>('4K')
 const nativeSource = computed<InputImage | undefined>(() => {
@@ -445,7 +445,7 @@ type NativeAction = 'start' | 'continue' | 'png' | 'extract' | 'decompose' | 'up
 async function runNative(action: NativeAction) {
   if (!canRegionEdit.value || nativeBusy.value) return
   if (!apiKeyStore.hasGeminiKey) { showApiKeyDialog.value = true; return }
-  const instruction = nativeInstruction.value.trim()
+  const instruction = prompt.value.trim()
   const source = nativeSource.value
   const basic: GenerationConfig = { ...withoutNativeStudio(config.value), provider: 'gemini', model: GEMINI_NANO_BANANA_3_MODEL,
     batchSize: 1, nativePng: true }
@@ -453,8 +453,8 @@ async function runNative(action: NativeAction) {
   let inputs: InputImage[] = []
   let requestPrompt = instruction
   if (action === 'start' || action === 'png') {
-    requestPrompt = instruction || prompt.value.trim()
-    if (!requestPrompt) { showToast('Enter an instruction or main prompt.', 'info'); return }
+    requestPrompt = instruction
+    if (!requestPrompt) { showToast('Enter an instruction in Prompt.', 'info'); return }
     inputs = [...inputImages.value]
     requestConfig = { ...basic, nativeSession: action === 'start' }
   } else if (action === 'continue') {
@@ -481,7 +481,7 @@ async function runNative(action: NativeAction) {
         return
       } finally { nativePreparing.value = false }
       if (loading.value || !canRegionEdit.value) return
-      requestPrompt = 'Separate this source into 3–6 full-canvas PNG layers. Return the inpainted opaque background first, then transparent foreground layers in stacking order. Every layer must retain the original canvas coordinates, dimensions, scale and registration. Do not crop, center or assemble a contact sheet. ' + instruction
+      requestPrompt = 'Separate this source into 3–6 full-canvas PNG layers. Return the inpainted opaque background first, then transparent foreground layers in stacking order. Every layer must retain the original canvas coordinates, dimensions, scale and registration. Do not crop, center or assemble a contact sheet. ' + (nativeUseToolPrompt.value ? instruction : '')
     } else {
       requestConfig = { ...requestConfig, nativeTask: 'perception', thinkingLevel: 'HIGH' }
       const tasks = {
@@ -489,14 +489,15 @@ async function runNative(action: NativeAction) {
         depth: 'Estimate monocular metric depth for every pixel using a continuous RGB depth palette: black=0m, dark red=0.38m, red=0.80m, orange=1.28m, yellow=1.83m, yellow-green=2.47m, green=3.23m, aquamarine=4.14m, cyan=5.28m, sky blue=6.73m, blue=8.71m, violet=11.6m, magenta=16.5m, pink=27.4m, pale pink=50m, white=infinite distance. Interpolate smoothly. No original color, texture, shadows, text or legends. Treat the result as an uncalibrated model estimate.',
         normals: 'Estimate a pixel-aligned camera-space normal map. Axes: +X right, +Y up, +Z toward the viewer. Encode unit normals in 8-bit RGB: R=255*(1-nx)/2, G=255*(1+ny)/2, B=255*(1+nz)/2. Front-facing RGB (128,128,255), left (255,128,128), right (0,128,128), up (128,255,128), down (128,0,128). Interpolate geometry smoothly, with no original lighting, shadows or texture.',
       }
-      requestPrompt = tasks[action] + ' ' + instruction
+      requestPrompt = tasks[action] + (nativeUseToolPrompt.value ? ' ' + instruction : '')
     }
   }
   regionBefore.value = null
   await generate({ prompt: requestPrompt, config: requestConfig, inputImages: inputs,
     referenceDiagnostics: inputs.map((img, index) => ({ ...getReferenceDiagnostic(img), reference: index + 1, currentBytes: referenceBytes(img.base64), mimeType: img.mimeType })) })
   // Never submit or retry a paid request automatically.
-  if (!errorMessage.value) nativeInstruction.value = ''
+  // Clear successful session instructions to avoid resending the same edit by accident.
+  if (!errorMessage.value && (action === 'start' || action === 'continue') && prompt.value.trim() === instruction) prompt.value = ''
 }
 
 function restoreHistoryReferences(entry: HistoryEntry) {
@@ -640,6 +641,7 @@ function handleHistorySelect(entry: HistoryEntry) {
           :reference-images-busy="referenceImagesBusy"
           :importing-references="importingReferences"
           v-model:auto-resize-uploads="autoResizeUploads"
+          v-model:resize-as-png="resizeAsPng"
           :reference-total-bytes="referenceTotalBytes"
           @import-files="queueReferenceFiles"
           @cancel-imports="cancelReferenceImports"
@@ -656,7 +658,7 @@ function handleHistorySelect(entry: HistoryEntry) {
           @toast="showToast"
         />
         <hr class="border-gray-200 dark:border-gray-800" />
-        <ParameterPanel v-model="config" v-model:download-format="downloadFormat" v-model:resize-as-png="resizeAsPng" :model-id="config.model" :provider="selectedProvider" :notify-on-end="notifyOnEnd" :suggest-aspect-ratio="suggestAspectRatio" @notify-change="notifyOnEnd = $event" @suggest-aspect-ratio-change="suggestAspectRatio = $event" />
+        <ParameterPanel v-model="config" v-model:download-format="downloadFormat" :model-id="config.model" :provider="selectedProvider" :notify-on-end="notifyOnEnd" :suggest-aspect-ratio="suggestAspectRatio" @notify-change="notifyOnEnd = $event" @suggest-aspect-ratio-change="suggestAspectRatio = $event" />
       </aside>
 
       <!-- Center: Image display -->
@@ -673,6 +675,7 @@ function handleHistorySelect(entry: HistoryEntry) {
             :reference-images-busy="referenceImagesBusy"
           :importing-references="importingReferences"
           v-model:auto-resize-uploads="autoResizeUploads"
+          v-model:resize-as-png="resizeAsPng"
           :reference-total-bytes="referenceTotalBytes"
           @import-files="queueReferenceFiles"
           @cancel-imports="cancelReferenceImports"
@@ -688,6 +691,12 @@ function handleHistorySelect(entry: HistoryEntry) {
             @reference-tools="openReferenceTools"
             @toast="showToast"
           />
+          <details class="mt-3 rounded-lg border border-gray-300 p-3 dark:border-gray-700">
+            <summary class="cursor-pointer font-medium text-sm">Parameters · {{ config.imageSize ?? '1K' }} · {{ config.thinkingLevel ?? 'Default' }} · {{ config.aspectRatio ?? 'Auto' }}</summary>
+            <div class="mt-3">
+              <ParameterPanel v-model="config" v-model:download-format="downloadFormat" :model-id="config.model" :provider="selectedProvider" :notify-on-end="notifyOnEnd" :suggest-aspect-ratio="suggestAspectRatio" @notify-change="notifyOnEnd = $event" @suggest-aspect-ratio-change="suggestAspectRatio = $event" />
+            </div>
+          </details>
         </div>
 
         <div v-if="generationClockElapsed !== undefined" class="mb-3 rounded-lg border border-gray-200 dark:border-gray-700 p-3">
@@ -697,7 +706,6 @@ function handleHistorySelect(entry: HistoryEntry) {
               <p class="font-mono text-2xl font-semibold tabular-nums" role="timer" aria-live="off">{{ formatGenerationClock(generationClockElapsed) }}</p>
               <p class="text-xs text-gray-500 dark:text-gray-400">{{ generationTiming.outcome }}</p>
             </div>
-            <button type="button" class="rounded-md border border-gray-300 dark:border-gray-600 px-3 py-2 text-xs" @click="copyDiagnostics">{{ diagnosticsCopied ? 'Copied' : 'Copy Diagnostics' }}</button>
           </div>
           <div v-if="generationTiming.requestBodyBytes !== undefined" class="mt-3 space-y-1 text-xs">
             <div class="flex flex-wrap items-center justify-between gap-1">
@@ -742,14 +750,13 @@ function handleHistorySelect(entry: HistoryEntry) {
               </button>
             </div>
             <details v-if="canRegionEdit" class="mb-4 rounded-xl border border-violet-400 p-3 space-y-3">
-              <summary class="cursor-pointer font-semibold">Nano Banana 3 · Native Studio (experimental)</summary>
+              <summary class="cursor-pointer font-semibold">Native Studio · Sessions &amp; Image Tools</summary>
               <p class="text-xs text-gray-500 dark:text-gray-400">Direct Gemini v1beta only. Each action creates one recoverable background request on Google. Prompts and images are stored by Google. Multiple outputs can be billed separately. No automatic creation retry or fallback. Wait for the saved-task notice before minimizing. Native task support is account-dependent.</p>
-              <textarea v-model="nativeInstruction" rows="3" placeholder="Native tool instruction / next session turn" class="w-full rounded-lg border border-gray-400 bg-transparent p-2 text-sm" />
-              <p class="text-xs">Session start and PNG use currently uploaded references and the native instruction (or main prompt). Sessions opt in to Google server-side storage. Continue uses only the new instruction and the selected result's stored ID.</p>
+              <p class="text-xs">Use the main Prompt field for Start session, Continue session, Generate PNG and Extract RGBA. Continue sends only the new text and selected session ID. Session instructions clear after a successful turn; find earlier prompts in History.</p>
               <div class="flex flex-wrap gap-2 text-xs">
-                <button type="button" :disabled="nativeBusy || (!nativeInstruction.trim() && !prompt.trim())" class="rounded-lg bg-violet-600 px-3 py-2 text-white disabled:opacity-40" @click="runNative('start')">Start session</button>
-                <button type="button" :disabled="nativeBusy || !resultInteractionId || !nativeInstruction.trim()" class="rounded-lg bg-violet-600 px-3 py-2 text-white disabled:opacity-40" @click="runNative('continue')">Continue session</button>
-                <button type="button" :disabled="nativeBusy || (!nativeInstruction.trim() && !prompt.trim())" class="rounded-lg border px-3 py-2 disabled:opacity-40" @click="runNative('png')">Generate PNG</button>
+                <button type="button" :disabled="nativeBusy || !prompt.trim()" class="rounded-lg bg-violet-600 px-3 py-2 text-white disabled:opacity-40" @click="runNative('start')">Start session</button>
+                <button type="button" :disabled="nativeBusy || !resultInteractionId || !prompt.trim()" class="rounded-lg bg-violet-600 px-3 py-2 text-white disabled:opacity-40" @click="runNative('continue')">Continue session</button>
+                <button type="button" :disabled="nativeBusy || !prompt.trim()" class="rounded-lg border px-3 py-2 disabled:opacity-40" @click="runNative('png')">Generate PNG</button>
               </div>
               <p role="status" class="text-xs">{{ resultInteractionId ? 'Session anchor available (may expire).' : 'No session anchor. Start a session or select a stored session image from history.' }}</p>
               <label class="flex flex-wrap items-center gap-2 text-xs">Source for tools:
@@ -759,20 +766,30 @@ function handleHistorySelect(entry: HistoryEntry) {
                 </select>
               </label>
               <div class="flex flex-wrap gap-2 text-xs">
-                <button type="button" :disabled="nativeBusy || !nativeSource || !nativeInstruction.trim()" class="rounded border px-3 py-2 disabled:opacity-40" @click="runNative('extract')">Extract RGBA</button>
+                <button type="button" :disabled="nativeBusy || !nativeSource || !prompt.trim()" class="rounded border px-3 py-2 disabled:opacity-40" @click="runNative('extract')">Extract RGBA</button>
                 <button type="button" :disabled="nativeBusy || !nativeSource" class="rounded border px-3 py-2 disabled:opacity-40" @click="runNative('decompose')">Decompose layers</button>
-                <button type="button" :disabled="nativeBusy || !nativeSource" class="rounded border px-3 py-2 disabled:opacity-40" @click="runNative('segment')">Segmentation map</button>
-                <button type="button" :disabled="nativeBusy || !nativeSource" class="rounded border px-3 py-2 disabled:opacity-40" @click="runNative('depth')">Metric depth (RGB)</button>
-                <button type="button" :disabled="nativeBusy || !nativeSource" class="rounded border px-3 py-2 disabled:opacity-40" @click="runNative('normals')">Normal map</button>
               </div>
               <div class="flex flex-wrap gap-2 items-center text-xs">
                 <label>Upscale to <select v-model="nativeUpscaleSize" class="rounded border bg-transparent p-1"><option>2K</option><option>4K</option><option>8K</option></select></label>
                 <button type="button" :disabled="nativeBusy || !nativeSource" class="rounded border px-3 py-2 disabled:opacity-40" @click="runNative('upscale')">Native upscale</button>
               </div>
+              <details class="rounded border border-gray-300 p-2 space-y-2 dark:border-gray-700">
+                <summary class="cursor-pointer font-medium text-xs">Geometry &amp; Perception</summary>
+                <div class="flex flex-wrap gap-2 text-xs">
+                <button type="button" :disabled="nativeBusy || !nativeSource" class="rounded border px-3 py-2 disabled:opacity-40" @click="runNative('segment')">Segmentation map</button>
+                <button type="button" :disabled="nativeBusy || !nativeSource" class="rounded border px-3 py-2 disabled:opacity-40" @click="runNative('depth')">Metric depth (RGB)</button>
+                <button type="button" :disabled="nativeBusy || !nativeSource" class="rounded border px-3 py-2 disabled:opacity-40" @click="runNative('normals')">Normal map</button>
+                </div>
+              </details>
+              <label class="flex gap-2 items-center text-xs"><input type="checkbox" v-model="nativeUseToolPrompt" /> Use main Prompt as optional extra instructions for decomposition / geometry</label>
               <p class="text-xs text-gray-500 dark:text-gray-400">Layer, perception and upscale outputs are generative estimates, not pixel-exact extraction or measured 3D. Large outputs can exceed mobile memory. Hard Mask is in Edit Region. Select a single output from History to reuse it.</p>
             </details>
             <button v-if="canRegionEdit && resultImage && !loading && !errorMessage && !batchResults.length" type="button" class="mb-3 w-full rounded-lg bg-violet-600 px-4 py-2 font-medium text-white hover:bg-violet-700" @click="openRegionEditor">Edit Region</button>
-            <button type="button" :disabled="loading" class="mb-3 w-full rounded-lg border border-violet-500 px-4 py-2 font-medium text-violet-600 dark:text-violet-300 disabled:opacity-40" @click="openLocalAssetLibrary = false; showLocalLayers = true">Local Layer Editor · free</button>
+            <details class="mb-3 rounded-lg border border-gray-300 p-2 dark:border-gray-700">
+              <summary class="cursor-pointer text-sm font-medium">Local Studio · free</summary>
+              <button type="button" :disabled="loading" class="mt-2 w-full rounded-lg border border-violet-500 px-4 py-2 font-medium text-violet-600 dark:text-violet-300 disabled:opacity-40" @click="openLocalAssetLibrary = false; showLocalLayers = true">Open Local Layer Editor</button>
+              <button type="button" :disabled="loading" class="mt-2 w-full rounded-lg border border-violet-500 px-4 py-2 text-sm disabled:opacity-40" @click="openLocalAssetLibrary = true; showLocalLayers = true">Open Asset Library</button>
+            </details>
             <button v-if="resultImage && resultMimeType === 'image/png' && !loading" type="button" class="mb-3 w-full rounded-lg border border-violet-500 px-4 py-2 text-sm font-medium text-violet-600 dark:text-violet-300" @click="openLocalAssetLibrary = true; showLocalLayers = true">Save result to Asset Library</button>
             <ImageDisplay
               :image-base64="resultImage"
