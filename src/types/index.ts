@@ -38,6 +38,12 @@ export interface GenerationConfig {
   imageSize?: '512' | '1K' | '1.5K' | '2K' | '4K'
   imageQuality?: ImageQuality
   imageBackground?: 'auto' | 'opaque' | 'transparent'
+  /** Explicit opt-in to NB3 native REST tools; ordinary generations are unchanged. */
+  nativePng?: boolean
+  nativeSession?: boolean
+  previousInteractionId?: string
+  nativeTask?: 'decompose' | 'mask' | 'upscale' | 'perception'
+  nativeOutputSize?: '2K' | '4K' | '8K'
   seed?: number
   /** Legacy history only; unsupported by the Gemini Developer API. */
   personGeneration?: 'ALLOW_ALL' | 'ALLOW_ADULT' | 'ALLOW_NONE'
@@ -63,6 +69,7 @@ export interface ImageIdentity {
 }
 
 export interface HistoryEntry extends ImageIdentity {
+  interactionId?: string
   prompt: string
   config: GenerationConfig
   imageBase64: string
@@ -93,7 +100,15 @@ export interface UsageInfo {
   elapsedMs?: number
 }
 
+export interface GeneratedImage {
+  imageBase64: string
+  imageMimeType: string
+}
+
 export interface GenerationResult {
+  /** All final image blocks from a single interaction, in returned order. */
+  images?: GeneratedImage[]
+  interactionId?: string
   imageBase64: string
   imageMimeType: string
   textResponse?: string
@@ -102,6 +117,8 @@ export interface GenerationResult {
 }
 
 export interface BatchResultItem {
+  /** This output shares a request's usage, which is accounted for on its first image. */
+  sharedUsage?: boolean
   identity?: ImageIdentity
   imageBase64?: string
   imageMimeType?: string
