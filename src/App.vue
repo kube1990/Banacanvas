@@ -364,12 +364,32 @@ function clearWorkspace() {
 }
 
 function addResultToReferences(base64: string, mimeType: string) {
+  if (referenceImagesBusy.value) return
+  const existing = inputImages.value.findIndex(image => image.mimeType === mimeType && image.base64 === base64)
+  if (existing >= 0) {
+    showToast('Already in references as REF ' + (existing + 1) + '.', 'info')
+    return
+  }
   if (inputImages.value.length >= maxReferenceImages.value) {
     showToast(t('referenceImagesLimitReached').replace('{count}', String(maxReferenceImages.value)), 'error')
     return
   }
   inputImages.value = [...inputImages.value, { id: crypto.randomUUID(), base64, mimeType }]
-  showToast(t('addedToReferences'), 'success')
+  showToast('Result added as REF ' + inputImages.value.length + '. Original bytes kept.', 'success')
+}
+
+function useResultAsOnlyReference(base64: string, mimeType: string) {
+  if (loading.value || referenceImagesBusy.value || maxReferenceImages.value < 1) return
+  if (inputImages.value.length === 1 && inputImages.value[0]?.base64 === base64 && inputImages.value[0]?.mimeType === mimeType) {
+    showToast('Result is already REF 1.', 'info')
+    return
+  }
+  if (inputImages.value.length && !window.confirm('Replace all current references with this result as REF 1? The result and saved history will not be deleted.')) return
+  cancelReferenceImports()
+  pendingFirstImageId.value = null
+  showAspectRatioDialog.value = false
+  inputImages.value = [{ id: crypto.randomUUID(), base64, mimeType }]
+  showToast('Result set as REF 1. Original bytes kept.', 'success')
 }
 
 // Crop export goes through the reference worker, with explicit add/replace semantics.
@@ -894,10 +914,13 @@ function handleHistorySelect(entry: HistoryEntry) {
               :model-id="config.model"
               :provider="selectedProvider"
               :generation-config="config"
-              :can-add-reference="inputImages.length < maxReferenceImages"
+              :can-add-reference="!referenceImagesBusy && inputImages.length < maxReferenceImages"
               :reference-limit="maxReferenceImages"
+              :can-replace-references="!loading && !referenceImagesBusy && maxReferenceImages > 0"
+              :reference-count="inputImages.length"
               @clear="regionBefore = null; clearResult()"
               @add-reference="addResultToReferences"
+              @replace-references="useResultAsOnlyReference"
               @extract-region="(base64,mimeType)=>extractSource={base64,mimeType}"
             />
             <details v-if="regionBefore && !loading" class="mt-4 rounded-lg border border-gray-300 p-3 dark:border-gray-700">
