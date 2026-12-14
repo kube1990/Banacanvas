@@ -1,4 +1,4 @@
-import type { GenerationConfig } from './types'
+import type { GenerationConfig, InputImage, GeneratedImage } from './types'
 import { GEMINI_NANO_BANANA_3_MODEL } from './config/models'
 
 /** Opt-in native background controls; Auto retains the existing request route. */
@@ -7,16 +7,93 @@ export function usesNativeBackground(config: GenerationConfig): boolean {
     (config.imageBackground === 'transparent' || config.imageBackground === 'opaque')
 }
 
+export function isNativeStudio(config: GenerationConfig): boolean {
+  return config.provider === 'gemini' && config.model === GEMINI_NANO_BANANA_3_MODEL &&
+    Boolean(config.nativePng || config.nativeSession || config.nativeTask)
+}
+
+/** History settings must never silently resume a paid/stored server interaction. */
+export function withoutNativeStudio(config: GenerationConfig): GenerationConfig {
+  const { nativePng: _png, nativeSession: _session, previousInteractionId: _parent,
+    nativeTask: _task, nativeOutputSize: _size, ...rest } = config
+  return rest
+}
+
 export function interactionImageFormat(config: GenerationConfig) {
+  if (isNativeStudio(config) && config.nativeTask === 'upscale') return {
+    type: 'image' as const, mime_type: 'image/png', image_size: config.nativeOutputSize ?? '2K',
+  }
+  if (isNativeStudio(config) && config.nativeTask === 'mask') return {
+    type: 'image' as const, mime_type: 'image/png', background: 'opaque',
+  }
   return {
     type: 'image' as const,
     aspect_ratio: config.aspectRatio ?? '1:1',
     image_size: config.imageSize ?? '1K',
+    ...(isNativeStudio(config) && (config.nativePng || config.nativeTask) ? { mime_type: 'image/png' } : {}),
     ...(usesNativeBackground(config) ? {
       background: config.imageBackground,
       ...(config.imageBackground === 'transparent' ? { mime_type: 'image/png' } : {}),
     } : {}),
   }
+}
+
+/** Use the existing v1beta REST route to avoid an SDK upgrade. No automatic fallback. */
+export function buildInteractionRequest(images: InputImage[], prompt: string, config: GenerationConfig) {
+  const native = isNativeStudio(config)
+  const task = native ? config.nativeTask : undefined
+  const session = native && config.nativeSession === true
+  if (native && (config.batchSize ?? 1) !== 1) throw new Error('Native Studio uses one request at a time.')
+  if (session && task) throw new Error('Run native tools separately from a stored session.')
+  if (config.previousInteractionId && !session) throw new Error('Previous interaction requires an explicit session.')
+  if (session && config.previousInteractionId && images.length) throw new Error('Continue with text only; start a new session to change references.')
+  if (task && (config.googleSearch || config.googleImageSearch)) throw new Error('Native tools require search OFF.')
+  if (task === 'mask' && (images.length !== 2 || images.some(i => i.mimeType !== 'image/png'))) throw new Error('Hard mask requires exactly two matching PNGs.')
+  if ((task === 'upscale' || task === 'decompose' || task === 'perception') && images.length !== 1) throw new Error('Select exactly one source image.')
+  if (task !== 'upscale' && !prompt.trim()) throw new Error('Enter an instruction.')
+  const searchTypes = [
+    ...(config.googleSearch ? ['web_search'] : []),
+    ...(config.googleImageSearch ? ['image_search'] : []),
+  ]
+  const imageBlocks = images.map(img => ({ type: 'image', mime_type: img.mimeType, data: img.base64 }))
+  const input = task === 'mask' ? [{
+    type: 'user_input',
+    content: [
+      ...imageBlocks.map((img, i) => ({ ...img, annotations: [{ type: 'image_metadata', reference_type: i === 0 ? 'base_image' : 'mask' }] })),
+      { type: 'text', text: prompt },
+    ],
+  }] : task === 'upscale' ? imageBlocks : [{ type: 'text', text: prompt }, ...imageBlocks]
+  const generationConfig = {
+    ...(config.thinkingLevel && task !== 'upscale' ? { thinking_level: config.thinkingLevel.toLowerCase() } : {}),
+    ...(task === 'upscale' ? { image_config: { task: 'upscale' } } : {}),
+  }
+  return {
+    model: config.model, input,
+    ...(searchTypes.length ? { tools: [{ type: 'google_search', search_types: searchTypes }] } : {}),
+    response_format: interactionImageFormat(config),
+    ...(Object.keys(generationConfig).length ? { generation_config: generationConfig } : {}),
+    store: session,
+    ...(session && config.previousInteractionId ? { previous_interaction_id: config.previousInteractionId } : {}),
+  }
+}
+
+/** Preserve final model output blocks, never intermediate thought images. */
+export function collectInteractionImages(steps: unknown): GeneratedImage[] {
+  if (!Array.isArray(steps)) return []
+  const outputs: GeneratedImage[] = []
+  for (const step of steps) {
+    if (step?.type !== 'model_output' || !Array.isArray(step.content)) continue
+    for (const block of step.content) {
+      if (block?.type === 'image' && typeof block.data === 'string' && block.data) {
+        // Trust explicit MIME only if present; inspect signatures for unlabeled PNG/JPEG.
+        const mime = typeof block.mime_type === 'string' && block.mime_type
+          ? block.mime_type : block.data.startsWith('iVBORw0KGgo') ? 'image/png'
+          : block.data.startsWith('/9j/') ? 'image/jpeg' : 'application/octet-stream'
+        outputs.push({ imageBase64: block.data, imageMimeType: mime })
+      }
+    }
+  }
+  return outputs
 }
 
 /** Inspect the actual PNG header instead of trusting the response MIME label. */
