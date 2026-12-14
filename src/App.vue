@@ -301,7 +301,7 @@ function queueReferenceFiles(files: File[]) {
   }).finally(() => { importingCount.value-- })
 }
 useGenerationShortcut(
-  () => prompt.value.trim().length > 0 && !loading.value && !referenceImagesBusy.value && !showModelCatalog.value && !regionSource.value && !showLocalLayers.value && !extractSource.value && !referenceToolsSource.value,
+  () => prompt.value.trim().length > 0 && !loading.value && !referenceImagesBusy.value && !showModelCatalog.value && !regionSource.value && !showLocalLayers.value && !extractSource.value && !referenceToolsSource.value && !desktopGenerationPanel.value?.showReferenceManager && !mobileGenerationPanel.value?.showReferenceManager,
   handleGenerate,
 )
 const desktopGenerationPanel = ref<InstanceType<typeof GenerationPanel>>()
