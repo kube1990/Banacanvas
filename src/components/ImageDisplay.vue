@@ -89,6 +89,11 @@ function download() {
   void downloadImage(props.imageBase64, props.imageMimeType, props.imageIdentity)
 }
 
+function downloadStored() {
+  if (!props.imageBase64 || !props.imageMimeType) return
+  void downloadImage(props.imageBase64, props.imageMimeType, props.imageIdentity, 'original')
+}
+
 async function downloadImage(
   base64: string,
   mimeType: string,
@@ -595,10 +600,11 @@ const isBatchMode = () => (props.batchResults?.length ?? 0) > 0 || (props.batchP
   <!-- Image display -->
   <div v-else-if="imageBase64" class="flex flex-col gap-3">
     <div v-if="imageMimeType" class="flex flex-wrap gap-2 items-center">
-      <details class="text-sm">
-        <summary class="cursor-pointer rounded-lg bg-violet-600 px-3 py-2 font-medium text-white">Download ▾</summary>
-        <div class="mt-1 flex flex-wrap gap-1">
-          <button v-for="fmt in (['original', 'png', 'jpg', 'webp'] as const)" :key="fmt" type="button" class="rounded border px-3 py-2" @click="downloadImage(imageBase64, imageMimeType!, imageIdentity, fmt)">{{ fmt === 'original' ? 'Original / stored' : fmt === 'jpg' ? 'JPEG' : fmt.toUpperCase() }}</button>
+      <button type="button" class="min-h-11 rounded-lg bg-violet-600 px-3 py-2 text-sm font-medium text-white" @click="downloadStored()">Download original</button>
+      <details class="relative text-sm">
+        <summary class="cursor-pointer rounded-lg border px-3 py-2 font-medium">Formats ▾</summary>
+        <div class="absolute left-0 top-full z-20 mt-1 flex min-w-32 flex-col gap-1 rounded-lg border border-gray-300 bg-white p-2 shadow-lg dark:border-gray-700 dark:bg-gray-900">
+          <button v-for="fmt in (['png', 'jpg', 'webp'] as const)" :key="fmt" type="button" class="min-h-11 rounded border px-3 py-2 text-left" @click="downloadImage(imageBase64, imageMimeType!, imageIdentity, fmt)">{{ fmt === 'jpg' ? 'JPEG' : fmt.toUpperCase() }}</button>
         </div>
       </details>
       <button type="button" :disabled="!canAddReference" class="min-h-11 rounded-lg bg-violet-600 px-3 py-2 text-sm font-medium text-white disabled:opacity-40" @click="reuseSingleResult()">+ Add to References (REF {{ (referenceCount ?? 0) + 1 }})</button>
