@@ -34,10 +34,19 @@ const showFullscreen = ref(false)
 const fullscreenImage = ref<{ base64: string; mimeType: string } | null>(null)
 const { t } = useI18n()
 
-const imageUrl = () => {
+const imageUrl = computed(() => {
   if (!props.imageBase64 || !props.imageMimeType) return ''
   return `data:${props.imageMimeType};base64,${props.imageBase64}`
-}
+})
+
+const fullscreenImageUrl = computed(() => {
+  const image = fullscreenImage.value
+  return image ? `data:${image.mimeType};base64,${image.base64}` : ''
+})
+
+const batchImageUrls = computed(() => (props.batchResults ?? []).map(item =>
+  item.imageBase64 && item.imageMimeType ? `data:${item.imageMimeType};base64,${item.imageBase64}` : '',
+))
 
 const FORMAT_MIME: Record<string, string> = {
   png: 'image/png',
@@ -119,19 +128,14 @@ function openFullscreen(base64?: string, mimeType?: string, index?: number) {
   fullscreenImage.value = { base64, mimeType }
   fullscreenIndex.value = index ?? -1
   showFullscreen.value = true
-  // Reset zoom/pan state
-  zoomLevel.value = 1
-  panX.value = 0
-  panY.value = 0
+  resetView()
 }
 
 function closeFullscreen() {
   showFullscreen.value = false
   fullscreenImage.value = null
   fullscreenIndex.value = -1
-  zoomLevel.value = 1
-  panX.value = 0
-  panY.value = 0
+  resetView()
 }
 
 // --- Batch navigation in fullscreen ---
@@ -156,9 +160,7 @@ function navigate(delta: number) {
   if (!next?.imageBase64 || !next?.imageMimeType) return
   fullscreenImage.value = { base64: next.imageBase64, mimeType: next.imageMimeType }
   fullscreenIndex.value = idx
-  zoomLevel.value = 1
-  panX.value = 0
-  panY.value = 0
+  resetView()
 }
 
 function onKeydown(e: KeyboardEvent) {
@@ -182,7 +184,10 @@ watch(showFullscreen, (visible) => {
   else window.removeEventListener('keydown', onKeydown)
 })
 
-onUnmounted(() => window.removeEventListener('keydown', onKeydown))
+onUnmounted(() => {
+  window.removeEventListener('keydown', onKeydown)
+  cancelViewFrame()
+})
 
 // --- Zoom & Pan ---
 const zoomLevel = ref(1)
@@ -197,7 +202,45 @@ const fullscreenContainerRef = ref<HTMLDivElement | null>(null)
 
 const isViewTransformed = computed(() => zoomLevel.value !== 1 || panX.value !== 0 || panY.value !== 0)
 
+type ViewState = { x: number; y: number; zoom: number }
+let pendingView: ViewState | null = null
+let viewFrame: number | null = null
+
+function currentView(): ViewState {
+  return pendingView ?? { x: panX.value, y: panY.value, zoom: zoomLevel.value }
+}
+
+function cancelViewFrame() {
+  if (viewFrame !== null) cancelAnimationFrame(viewFrame)
+  viewFrame = null
+  pendingView = null
+}
+
+function flushView() {
+  if (viewFrame !== null) cancelAnimationFrame(viewFrame)
+  viewFrame = null
+  const next = pendingView
+  pendingView = null
+  if (!next) return
+  panX.value = next.x
+  panY.value = next.y
+  zoomLevel.value = next.zoom
+}
+
+// Coalesce high-frequency input: at most one reactive view update per frame.
+function queueView(next: ViewState) {
+  pendingView = next
+  if (viewFrame !== null) return
+  viewFrame = requestAnimationFrame(() => {
+    viewFrame = null
+    flushView()
+  })
+}
+
 function resetView() {
+  cancelViewFrame()
+  isDragging.value = false
+  isMinimapDragging.value = false
   zoomLevel.value = 1
   panX.value = 0
   panY.value = 0
@@ -213,22 +256,24 @@ const showMinimap = computed(() => {
 function onWheel(e: WheelEvent) {
   e.preventDefault()
   const delta = e.deltaY > 0 ? -ZOOM_STEP : ZOOM_STEP
-  const newZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoomLevel.value + delta * zoomLevel.value))
+  const view = currentView()
+  const newZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, view.zoom + delta * view.zoom))
 
-  if (!fullscreenImgRef.value || !fullscreenContainerRef.value) {
-    zoomLevel.value = newZoom
+  const rect = fullscreenBounds.value
+  if (!fullscreenImgRef.value || !rect) {
+    queueView({ ...view, zoom: newZoom })
     return
   }
 
-  // Zoom toward cursor position
-  const rect = fullscreenContainerRef.value.getBoundingClientRect()
+  // Zoom toward cursor position, including wheel events already queued this frame.
   const cursorX = e.clientX - rect.left - rect.width / 2
   const cursorY = e.clientY - rect.top - rect.height / 2
-
-  const ratio = newZoom / zoomLevel.value
-  panX.value = cursorX - ratio * (cursorX - panX.value)
-  panY.value = cursorY - ratio * (cursorY - panY.value)
-  zoomLevel.value = newZoom
+  const ratio = newZoom / view.zoom
+  queueView({
+    x: cursorX - ratio * (cursorX - view.x),
+    y: cursorY - ratio * (cursorY - view.y),
+    zoom: newZoom,
+  })
 }
 
 // --- Image dragging ---
@@ -239,6 +284,7 @@ const dragStartPanX = ref(0)
 const dragStartPanY = ref(0)
 
 function onImagePointerDown(e: PointerEvent) {
+  flushView()
   if (zoomLevel.value <= 1) return
   isDragging.value = true
   dragStartX.value = e.clientX
@@ -250,17 +296,23 @@ function onImagePointerDown(e: PointerEvent) {
 
 function onImagePointerMove(e: PointerEvent) {
   if (!isDragging.value) return
-  panX.value = dragStartPanX.value + (e.clientX - dragStartX.value)
-  panY.value = dragStartPanY.value + (e.clientY - dragStartY.value)
+  queueView({
+    x: dragStartPanX.value + (e.clientX - dragStartX.value),
+    y: dragStartPanY.value + (e.clientY - dragStartY.value),
+    zoom: currentView().zoom,
+  })
 }
 
 function onImagePointerUp() {
+  if (!isDragging.value) return
+  flushView()
   isDragging.value = false
 }
 
 // --- Minimap ---
 const MINIMAP_SIZE = 160
 const isMinimapDragging = ref(false)
+const minimapElRef = ref<HTMLDivElement | null>(null)
 
 // Bumped on image load / window resize so layout-dependent geometry recomputes
 const layoutTick = ref(0)
@@ -270,8 +322,15 @@ function bumpLayout() {
 window.addEventListener('resize', bumpLayout)
 onUnmounted(() => window.removeEventListener('resize', bumpLayout))
 
-function getMinimapGeometry() {
+const fullscreenBounds = computed(() => {
   void layoutTick.value
+  return fullscreenContainerRef.value?.getBoundingClientRect() ?? null
+})
+
+// Cached independently of zoom and pan; invalidate on image load or resize.
+const minimapGeometry = computed(() => {
+  void layoutTick.value
+  void fullscreenImage.value
   const img = fullscreenImgRef.value
   const container = fullscreenContainerRef.value
   if (!img || !container) return null
@@ -291,10 +350,18 @@ function getMinimapGeometry() {
   const offsetY = (MINIMAP_SIZE - minimapImgH) / 2
 
   return { displayedW, displayedH, containerW, containerH, minimapImgW, minimapImgH, offsetX, offsetY }
-}
+})
+
+const minimapBounds = computed(() => {
+  void layoutTick.value
+  const el = minimapElRef.value
+  if (!el) return null
+  const rect = el.getBoundingClientRect()
+  return { left: rect.left + el.clientLeft, top: rect.top + el.clientTop }
+})
 
 const minimapViewport = computed(() => {
-  const g = getMinimapGeometry()
+  const g = minimapGeometry.value
   if (!g) return { x: 0, y: 0, w: MINIMAP_SIZE, h: MINIMAP_SIZE, imgW: MINIMAP_SIZE, imgH: MINIMAP_SIZE, imgX: 0, imgY: 0 }
 
   const scaledW = g.displayedW * zoomLevel.value
@@ -320,6 +387,7 @@ const minimapViewport = computed(() => {
 
 function onMinimapPointerDown(e: PointerEvent) {
   e.stopPropagation()
+  flushView()
   isMinimapDragging.value = true
   ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
   updatePanFromMinimap(e)
@@ -331,25 +399,27 @@ function onMinimapPointerMove(e: PointerEvent) {
 }
 
 function onMinimapPointerUp() {
+  if (!isMinimapDragging.value) return
+  flushView()
   isMinimapDragging.value = false
 }
 
 function updatePanFromMinimap(e: PointerEvent) {
-  const g = getMinimapGeometry()
+  const g = minimapGeometry.value
   if (!g) return
 
-  const minimapEl = e.currentTarget as HTMLElement
-  const rect = minimapEl.getBoundingClientRect()
+  const bounds = minimapBounds.value
+  if (!bounds) return
   // Exclude the border so coords are relative to the MINIMAP_SIZE content box
-  const clickX = e.clientX - rect.left - minimapEl.clientLeft
-  const clickY = e.clientY - rect.top - minimapEl.clientTop
+  const clickX = e.clientX - bounds.left
+  const clickY = e.clientY - bounds.top
 
   // Click position relative to the center of the minimap image (-0.5..0.5)
   const relX = (clickX - g.offsetX) / g.minimapImgW - 0.5
   const relY = (clickY - g.offsetY) / g.minimapImgH - 0.5
 
-  panX.value = -relX * g.displayedW * zoomLevel.value
-  panY.value = -relY * g.displayedH * zoomLevel.value
+  const zoom = currentView().zoom
+  queueView({ x: -relX * g.displayedW * zoom, y: -relY * g.displayedH * zoom, zoom })
 }
 
 const isBatchMode = () => (props.batchResults?.length ?? 0) > 0 || (props.batchProgress != null && props.batchProgress.total > 1)
@@ -379,7 +449,7 @@ const isBatchMode = () => (props.batchResults?.length ?? 0) > 0 || (props.batchP
         <!-- Success item -->
         <div v-if="item.imageBase64 && item.imageMimeType" class="relative group rounded-lg overflow-hidden shadow-md">
           <img
-            :src="`data:${item.imageMimeType};base64,${item.imageBase64}`"
+            :src="batchImageUrls[index]"
             alt="Generated image"
             class="w-full aspect-square object-cover cursor-pointer"
             loading="lazy"
@@ -522,7 +592,7 @@ const isBatchMode = () => (props.batchResults?.length ?? 0) > 0 || (props.batchP
     <p v-if="downloadError" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ downloadError }}</p>
     <div class="relative group">
       <img
-        :src="imageUrl()"
+        :src="imageUrl"
         alt="Generated image"
         class="w-full rounded-xl shadow-lg cursor-pointer"
         :style="imageMimeType === 'image/png' ? { backgroundColor: '#e5e7eb', backgroundImage: 'conic-gradient(#c4c7cc 25%, #e5e7eb 0 50%, #c4c7cc 0 75%, #e5e7eb 0)', backgroundSize: '20px 20px' } : undefined"
@@ -615,7 +685,7 @@ const isBatchMode = () => (props.batchResults?.length ?? 0) > 0 || (props.batchP
     >
       <img
         ref="fullscreenImgRef"
-        :src="`data:${fullscreenImage.mimeType};base64,${fullscreenImage.base64}`"
+        :src="fullscreenImageUrl"
         alt="Generated image fullscreen"
         class="max-w-[95vw] max-h-[95vh] object-contain select-none"
         decoding="async"
@@ -627,6 +697,7 @@ const isBatchMode = () => (props.batchResults?.length ?? 0) > 0 || (props.batchP
         @pointermove="onImagePointerMove"
         @pointerup="onImagePointerUp"
         @pointercancel="onImagePointerUp"
+        @lostpointercapture="onImagePointerUp"
         @click.stop
       />
 
@@ -684,16 +755,18 @@ const isBatchMode = () => (props.batchResults?.length ?? 0) > 0 || (props.batchP
       <!-- Minimap -->
       <div
         v-if="showMinimap"
+        ref="minimapElRef"
         class="absolute bottom-4 right-4 box-content rounded-lg overflow-hidden border border-white/20 bg-black/60 backdrop-blur-sm select-none"
         :style="{ width: MINIMAP_SIZE + 'px', height: MINIMAP_SIZE + 'px' }"
         @pointerdown="onMinimapPointerDown"
         @pointermove="onMinimapPointerMove"
         @pointerup="onMinimapPointerUp"
         @pointercancel="onMinimapPointerUp"
+        @lostpointercapture="onMinimapPointerUp"
         @click.stop
       >
         <img
-          :src="`data:${fullscreenImage.mimeType};base64,${fullscreenImage.base64}`"
+          :src="fullscreenImageUrl"
           alt="Minimap"
           class="absolute max-w-none pointer-events-none"
           :style="{
