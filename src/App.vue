@@ -12,7 +12,8 @@ import { useResizableSidebar } from './composables/useResizableSidebar'
 import { getHistoryInputImages } from './historyImages'
 import { useReferenceImageResize } from './composables/useReferenceImageResize'
 import { GEMINI_NANO_BANANA_3_MODEL, closestAspectRatio, getAspectRatios, getMaxInputImages } from './config/models'
-import type { HistoryEntry, InputImage, ModelOption, ToastType } from './types'
+import type { GenerationConfig, HistoryEntry, InputImage, ModelOption, ToastType } from './types'
+import { withoutNativeStudio } from './geminiImageTools'
 import AspectRatioSuggestionDialog from './components/AspectRatioSuggestionDialog.vue'
 import ReferenceImageResizeDialog from './components/ReferenceImageResizeDialog.vue'
 import GenerationPanel from './components/GenerationPanel.vue'
@@ -58,6 +59,7 @@ const {
 const {
   loading,
   resultImage,
+  resultInteractionId,
   resultIdentity,
   resultMimeType,
   resultText,
@@ -134,15 +136,25 @@ function openRegionEditor() {
     regionSource.value = { base64: resultImage.value, mimeType: resultMimeType.value }
   }
 }
-async function applyRegionEdit(payload: { annotated: string; instruction: string; width: number; height: number; references: InputImage[] }) {
+async function applyRegionEdit(payload: { annotated: string; instruction: string; width: number; height: number; references: InputImage[]; nativeMask?: { base: string; mask: string } }) {
   const source = regionSource.value
   if (!source || loading.value || !canRegionEdit.value) return
   if (!apiKeyStore.hasGeminiKey) { regionSource.value = null; showApiKeyDialog.value = true; return }
   regionBefore.value = source
   regionSource.value = null
+  if (payload.nativeMask) {
+    await generate({
+      prompt: payload.instruction,
+      config: { ...withoutNativeStudio(config.value), provider: 'gemini', model: GEMINI_NANO_BANANA_3_MODEL,
+        nativeTask: 'mask', nativePng: true, imageSize: '2K', thinkingLevel: 'MEDIUM',
+        imageBackground: 'opaque', googleSearch: false, googleImageSearch: false, batchSize: 1 },
+      inputImages: [payload.nativeMask.base, payload.nativeMask.mask].map(base64 => ({ id: crypto.randomUUID(), base64, mimeType: 'image/png' })),
+    })
+    return
+  }
   await generate({
     prompt: 'Image 1 is the original photograph and the only edit target. Image 2 is an annotated copy: translucent magenta marks show the region to change. Do not reproduce the marks. Edit only the marked area. Keep the composition, geometry, identity, lighting, colors and all unmarked details of image 1 unchanged. Return one clean full image. ' + (payload.references.length ? 'Images 3 and later are technical references only. Match the relevant part shown in them inside the marked region; do not copy their backgrounds, people, or other details. ' : '') + 'User instruction: ' + payload.instruction,
-    config: { ...config.value, provider: 'gemini', model: GEMINI_NANO_BANANA_3_MODEL, aspectRatio: closestAspectRatio(payload.width, payload.height, getAspectRatios(GEMINI_NANO_BANANA_3_MODEL)), batchSize: 1 },
+    config: { ...withoutNativeStudio(config.value), provider: 'gemini', model: GEMINI_NANO_BANANA_3_MODEL, aspectRatio: closestAspectRatio(payload.width, payload.height, getAspectRatios(GEMINI_NANO_BANANA_3_MODEL)), batchSize: 1 },
     inputImages: [{ ...source, id: crypto.randomUUID() }, { base64: payload.annotated, mimeType: 'image/png', id: crypto.randomUUID() }, ...payload.references.slice(0, 12)],
   })
 }
@@ -327,9 +339,68 @@ async function handleGenerate() {
   regionBefore.value = null
   await generate({
     prompt: prompt.value,
-    config: { ...config.value, model: selectedModel.value.id, provider },
+    config: { ...withoutNativeStudio(config.value), model: selectedModel.value.id, provider },
     inputImages: inputImages.value.map((image) => ({ ...image })),
   })
+}
+
+// Native tools are explicit; ordinary Generate retains its existing request path.
+const nativeInstruction = ref('')
+const nativeSourceChoice = ref<'result' | 'reference'>('result')
+const nativeUpscaleSize = ref<'2K' | '4K' | '8K'>('4K')
+const nativeSource = computed<InputImage | undefined>(() => {
+  if (nativeSourceChoice.value === 'reference') return inputImages.value.length === 1 ? inputImages.value[0] : undefined
+  if (!resultImage.value || !resultMimeType.value || batchResults.value.length) return undefined
+  return { id: 'native-result', base64: resultImage.value, mimeType: resultMimeType.value }
+})
+const nativeBusy = computed(() => loading.value || referenceImagesBusy.value || !!regionSource.value || !!extractSource.value || showLocalLayers.value || !!referenceToolsSource.value)
+type NativeAction = 'start' | 'continue' | 'png' | 'extract' | 'decompose' | 'upscale' | 'segment' | 'depth' | 'normals'
+async function runNative(action: NativeAction) {
+  if (!canRegionEdit.value || nativeBusy.value) return
+  if (!apiKeyStore.hasGeminiKey) { showApiKeyDialog.value = true; return }
+  const instruction = nativeInstruction.value.trim()
+  const source = nativeSource.value
+  const basic: GenerationConfig = { ...withoutNativeStudio(config.value), provider: 'gemini', model: GEMINI_NANO_BANANA_3_MODEL,
+    batchSize: 1, nativePng: true }
+  let requestConfig = basic
+  let inputs: InputImage[] = []
+  let requestPrompt = instruction
+  if (action === 'start' || action === 'png') {
+    requestPrompt = instruction || prompt.value.trim()
+    if (!requestPrompt) { showToast('Enter an instruction or main prompt.', 'info'); return }
+    inputs = inputImages.value.map(i => ({ ...i }))
+    requestConfig = { ...basic, nativeSession: action === 'start' }
+  } else if (action === 'continue') {
+    if (!resultInteractionId.value || !instruction) return
+    requestConfig = { ...basic, nativeSession: true, previousInteractionId: resultInteractionId.value }
+  } else {
+    if (!source) { showToast('Select one uploaded reference or the current single result.', 'info'); return }
+    inputs = [{ ...source }]
+    requestConfig = { ...basic, imageBackground: 'auto', googleSearch: false, googleImageSearch: false, imageSize: '2K' }
+    if (action === 'upscale') {
+      requestConfig = { ...requestConfig, nativeTask: 'upscale', nativeOutputSize: nativeUpscaleSize.value }
+      requestPrompt = ''
+    } else if (action === 'extract') {
+      if (!instruction) { showToast('Describe the object to isolate.', 'info'); return }
+      requestConfig = { ...requestConfig, imageBackground: 'transparent', thinkingLevel: 'MEDIUM' }
+      requestPrompt = 'Isolate this object onto a genuinely transparent background. Preserve the visible geometry and detail. Object: ' + instruction
+    } else if (action === 'decompose') {
+      requestConfig = { ...requestConfig, nativeTask: 'decompose', thinkingLevel: 'HIGH' }
+      requestPrompt = 'Decompose the input into separate aligned raster PNG layers: one opaque reconstructed background followed by transparent foreground object layers in bottom-to-top order. Return each layer as its own image, not a collage or contact sheet. Preserve canvas positions and visible details. ' + instruction
+    } else {
+      requestConfig = { ...requestConfig, nativeTask: 'perception', thinkingLevel: 'HIGH' }
+      const tasks = {
+        segment: 'Generate a pixel-aligned instance segmentation image of the input, with each distinct object a different solid color on black. No gradients, text, outlines or original texture.',
+        depth: 'Generate a pixel-aligned estimated relative depth map of the input, nearer surfaces brighter and farther surfaces darker. Smooth grayscale only, no original textures, shadows or labels. This is a visual estimate, not a calibrated measurement.',
+        normals: 'Generate an estimated camera-space surface normal map aligned with the input. Encode nx, ny, nz as RGB using R=(1-nx)/2, G=(1+ny)/2, B=(1+nz)/2, with x right, y up, z toward camera. Remove lighting, shadows and textures.',
+      }
+      requestPrompt = tasks[action] + ' ' + instruction
+    }
+  }
+  regionBefore.value = null
+  await generate({ prompt: requestPrompt, config: requestConfig, inputImages: inputs })
+  // Never submit or retry a paid request automatically.
+  if (!errorMessage.value) nativeInstruction.value = ''
 }
 
 function restoreHistoryReferences(entry: HistoryEntry) {
@@ -520,6 +591,36 @@ function handleHistorySelect(entry: HistoryEntry) {
                 {{ t(savingHistory ? 'historySaving' : 'historyRetrySave') }}
               </button>
             </div>
+            <details v-if="canRegionEdit" class="mb-4 rounded-xl border border-violet-400 p-3 space-y-3">
+              <summary class="cursor-pointer font-semibold">Nano Banana 3 · Native Studio (experimental)</summary>
+              <p class="text-xs text-gray-500 dark:text-gray-400">Direct Gemini v1beta only. Each action sends one explicitly requested paid API call; multiple outputs can be billed separately. No automatic retry or fallback. Live account support is not yet verified.</p>
+              <textarea v-model="nativeInstruction" rows="3" placeholder="Native tool instruction / next session turn" class="w-full rounded-lg border border-gray-400 bg-transparent p-2 text-sm" />
+              <p class="text-xs">Session start and PNG use currently uploaded references and the native instruction (or main prompt). Sessions opt in to Google server-side storage. Continue uses only the new instruction and the selected result's stored ID.</p>
+              <div class="flex flex-wrap gap-2 text-xs">
+                <button type="button" :disabled="nativeBusy || (!nativeInstruction.trim() && !prompt.trim())" class="rounded-lg bg-violet-600 px-3 py-2 text-white disabled:opacity-40" @click="runNative('start')">Start session</button>
+                <button type="button" :disabled="nativeBusy || !resultInteractionId || !nativeInstruction.trim()" class="rounded-lg bg-violet-600 px-3 py-2 text-white disabled:opacity-40" @click="runNative('continue')">Continue session</button>
+                <button type="button" :disabled="nativeBusy || (!nativeInstruction.trim() && !prompt.trim())" class="rounded-lg border px-3 py-2 disabled:opacity-40" @click="runNative('png')">Generate PNG</button>
+              </div>
+              <p role="status" class="text-xs">{{ resultInteractionId ? 'Session anchor available (may expire).' : 'No session anchor. Start a session or select a stored session image from history.' }}</p>
+              <label class="flex flex-wrap items-center gap-2 text-xs">Source for tools:
+                <select v-model="nativeSourceChoice" class="rounded border bg-transparent p-1">
+                  <option value="result">Current single result</option>
+                  <option value="reference">Exactly one uploaded reference</option>
+                </select>
+              </label>
+              <div class="flex flex-wrap gap-2 text-xs">
+                <button type="button" :disabled="nativeBusy || !nativeSource || !nativeInstruction.trim()" class="rounded border px-3 py-2 disabled:opacity-40" @click="runNative('extract')">Extract RGBA</button>
+                <button type="button" :disabled="nativeBusy || !nativeSource" class="rounded border px-3 py-2 disabled:opacity-40" @click="runNative('decompose')">Decompose layers</button>
+                <button type="button" :disabled="nativeBusy || !nativeSource" class="rounded border px-3 py-2 disabled:opacity-40" @click="runNative('segment')">Segmentation map</button>
+                <button type="button" :disabled="nativeBusy || !nativeSource" class="rounded border px-3 py-2 disabled:opacity-40" @click="runNative('depth')">Depth map</button>
+                <button type="button" :disabled="nativeBusy || !nativeSource" class="rounded border px-3 py-2 disabled:opacity-40" @click="runNative('normals')">Normal map</button>
+              </div>
+              <div class="flex flex-wrap gap-2 items-center text-xs">
+                <label>Upscale to <select v-model="nativeUpscaleSize" class="rounded border bg-transparent p-1"><option>2K</option><option>4K</option><option>8K</option></select></label>
+                <button type="button" :disabled="nativeBusy || !nativeSource" class="rounded border px-3 py-2 disabled:opacity-40" @click="runNative('upscale')">Native upscale</button>
+              </div>
+              <p class="text-xs text-gray-500 dark:text-gray-400">Layer, perception and upscale outputs are generative estimates, not pixel-exact extraction or measured 3D. Large outputs can exceed mobile memory. Hard Mask is in Edit Region. Select a single output from History to reuse it.</p>
+            </details>
             <button v-if="canRegionEdit && resultImage && !loading && !errorMessage && !batchResults.length" type="button" class="mb-3 w-full rounded-lg bg-violet-600 px-4 py-2 font-medium text-white hover:bg-violet-700" @click="openRegionEditor">Edit Region</button>
             <button type="button" :disabled="loading" class="mb-3 w-full rounded-lg border border-violet-500 px-4 py-2 font-medium text-violet-600 dark:text-violet-300 disabled:opacity-40" @click="openLocalAssetLibrary = false; showLocalLayers = true">Local Layer Editor · free</button>
             <button v-if="resultImage && resultMimeType === 'image/png' && !loading" type="button" class="mb-3 w-full rounded-lg border border-violet-500 px-4 py-2 text-sm font-medium text-violet-600 dark:text-violet-300" @click="openLocalAssetLibrary = true; showLocalLayers = true">Save result to Asset Library</button>
