@@ -254,7 +254,9 @@ function observeUiPerformance() {
           if (uiPerformanceSamples.length > 40) uiPerformanceSamples.shift()
         }
       })
-      observer.observe(type === 'event' ? { type, buffered: true, durationThreshold: 40 } : { type, buffered: true })
+      const options: PerformanceObserverInit & { durationThreshold?: number } = { type, buffered: true }
+      if (type === 'event') options.durationThreshold = 40
+      observer.observe(options)
       uiPerformanceObservers.push(observer)
       uiPerformanceTypes.push(type)
     } catch { /* browser may not expose this entry type */ }
@@ -649,8 +651,6 @@ async function runNative(action: NativeAction) {
     try { if (quality !== 'original') await allowFeedbackPaint(); inputs = await prepareRequestCopies(inputs, quality) }
     catch { showToast('Reference optimization failed. Choose Original or try again. No API request sent.', 'error'); return }
     finally { nativePreparing.value = false }
-  } else if (action === 'continue') {
-    preparedReferenceSummary.value = { quality: requestReferenceQuality.value, count: 0, sourceBytes: 0, sentBytes: 0, prepareMs: 0 }
   }
   regionBefore.value = null
   await generate({ prompt: requestPrompt, config: requestConfig, inputImages: inputs,
