@@ -6,7 +6,7 @@ import { GEMINI_NANO_BANANA_3_MODEL, supportsExplicitImageSearch, MODEL_PRICING 
 import { useI18n } from './useI18n'
 import { isAbortError } from '../abort'
 import { geminiCostBreakdown, formatGeminiCost } from '../geminiCost'
-import { usesNativeBackground, interactionImageFormat, transparencyDiagnostics } from '../geminiImageTools'
+import { usesNativeBackground, isNativeStudio, buildInteractionRequest, collectInteractionImages, transparencyDiagnostics, readPngHeader } from '../geminiImageTools'
 
 function requestSettings(config: GenerationConfig, route: string): string[] {
   return ['Request route: ' + route,
@@ -77,7 +77,7 @@ export function useGemini() {
   // Use the same explicit Interactions API search route verified in Colab.
   // No fallback retry: each request may incur charges.
   function usesInteractions(config: GenerationConfig) {
-    return usesNativeBackground(config) || (supportsExplicitImageSearch(config.model) &&
+    return isNativeStudio(config) || usesNativeBackground(config) || (supportsExplicitImageSearch(config.model) &&
       (config.googleSearch || config.googleImageSearch))
   }
 
@@ -96,17 +96,7 @@ export function useGemini() {
         // Do not send Api-Revision: browser CORS preflight can reject this legacy header.
       },
       signal,
-      body: JSON.stringify({
-        model: config.model,
-        input: [
-          { type: 'text', text: prompt },
-          ...images.map(img => ({ type: 'image', mime_type: img.mimeType, data: img.base64 })),
-        ],
-        ...(searchTypes.length ? { tools: [{ type: 'google_search', search_types: searchTypes }] } : {}),
-        response_format: interactionImageFormat(config),
-        ...(config.thinkingLevel ? { generation_config: { thinking_level: config.thinkingLevel.toLowerCase() } } : {}),
-        store: false,
-      }),
+      body: JSON.stringify(buildInteractionRequest(images, prompt, config)),
     })
     if (!response.ok) {
       const body = await response.json().catch(() => null)
@@ -114,19 +104,17 @@ export function useGemini() {
         (body?.error?.message ?? response.statusText))
     }
     const result = await response.json()
-    let imageBase64 = ''
-    let imageMimeType = ''
     const outputText: string[] = []
-    let returnedImageCount = 0
     const steps = Array.isArray(result.steps) ? result.steps : []
+    const outputs = collectInteractionImages(steps)
+    const returnedImageCount = outputs.length
+    const primary = outputs.at(-1)
+    const imageBase64 = primary?.imageBase64 ?? ''
+    const imageMimeType = primary?.imageMimeType ?? ''
     for (const step of steps) {
       if (step.type !== 'model_output') continue
       for (const block of step.content ?? []) {
-        if (block.type === 'image' && block.data) {
-          returnedImageCount++
-          imageBase64 = block.data
-          imageMimeType = block.mime_type ?? 'image/png'
-        } else if (block.type === 'text' && block.text) {
+        if (block.type === 'text' && block.text) {
           outputText.push(block.text)
         }
       }
@@ -151,11 +139,21 @@ export function useGemini() {
       }
     }
     if (!imageBase64) throw new Error(t('noImageGenerated') + '\n' + diagnostics.join('\n'))
+    diagnostics.push('Returned image blocks: ' + returnedImageCount)
+    if (isNativeStudio(config)) {
+      diagnostics.push('Native tool: ' + (config.nativeTask ?? (config.nativeSession ? 'session' : 'PNG')))
+      if (config.nativePng || config.nativeTask) for (const [i, image] of outputs.entries()) {
+        const header = readPngHeader(image.imageBase64)
+        diagnostics.push('Output ' + (i + 1) + ': ' + image.imageMimeType + (header ? ', ' + header.width + ' x ' + header.height : ', PNG not verified'))
+      }
+      if (config.nativeTask === 'decompose' && returnedImageCount < 2) diagnostics.push('Decomposition not confirmed: only one image was returned.')
+    }
     if (usesNativeBackground(config)) {
-      diagnostics.push('Requested background: ' + config.imageBackground, 'Returned image blocks: ' + returnedImageCount)
-      if (returnedImageCount > 1) diagnostics.push('Multiple image outputs: this single-image UI retains only the last output. Layer decomposition is not supported yet.')
+      diagnostics.push('Requested background: ' + config.imageBackground)
       if (config.imageBackground === 'transparent') diagnostics.push(...await transparencyDiagnostics(imageBase64, imageMimeType))
     }
+    const interactionId = isNativeStudio(config) && config.nativeSession && typeof result.id === 'string' && result.id ? result.id : undefined
+    if (config.nativeSession && !interactionId) diagnostics.push('Session continuation unavailable: no interaction ID returned.')
     let usage: UsageInfo | undefined
     const u = result.usage
     if (u) {
@@ -176,7 +174,7 @@ export function useGemini() {
       if (cost) diagnostics.push(...formatGeminiCost(cost))
       else diagnostics.push('Cost breakdown unavailable: image output token count not reported.')
     } else diagnostics.push('Cost breakdown unavailable: API did not return usage.')
-    return { imageBase64, imageMimeType, textResponse: [...outputText, ...diagnostics].join('\n'), usage }
+    return { imageBase64, imageMimeType, images: outputs, interactionId, textResponse: [...outputText, ...diagnostics].join('\n'), usage }
   }
 
   async function generateImage(
