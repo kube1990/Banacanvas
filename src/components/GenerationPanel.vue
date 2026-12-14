@@ -5,6 +5,9 @@ import {
   ListboxButton,
   ListboxOptions,
   ListboxOption,
+  Dialog,
+  DialogPanel,
+  DialogTitle,
 } from '@headlessui/vue'
 import { getMaxInputImages, getModelsForProvider } from '../config/models'
 import { getModelDescriptionKey } from '../config/modelDescriptions'
@@ -66,13 +69,33 @@ function onProviderChange(provider: Provider) {
 const dragOver = ref(false)
 const fileInput = ref<HTMLInputElement>()
 const showFullscreenPrompt = ref(false)
+const showReferenceManager = ref(false)
+const previewReferenceId = ref<string | null>(null)
+const previewReference = computed(() => inputImages.value.find(image => image.id === previewReferenceId.value))
+const previewReferenceUrl = computed(() => {
+  const image = previewReference.value
+  return image ? `data:${image.mimeType};base64,${image.base64}` : ''
+})
+function closeReferenceManager() {
+  previewReferenceId.value = null
+  showReferenceManager.value = false
+}
+function openManagedReferenceTools(image: InputImage) {
+  closeReferenceManager()
+  emit('referenceTools', image)
+}
+function movePreview(direction: number) {
+  const index = inputImages.value.findIndex(image => image.id === previewReferenceId.value)
+  const target = inputImages.value[index + direction]
+  if (index >= 0 && target) previewReferenceId.value = target.id
+}
 
 // Drag reorder state
 const dragId = ref<string | null>(null)
 const dropId = ref<string | null>(null)
 let dragPointer: number | null = null
 
-const canGenerate = computed(() => prompt.value.trim().length > 0 && !props.referenceImagesBusy)
+const canGenerate = computed(() => prompt.value.trim().length > 0 && !props.referenceImagesBusy && !showReferenceManager.value)
 const maxImages = computed(() => getMaxInputImages(selectedModel.value.id))
 const canAddMore = computed(() => inputImages.value.length < maxImages.value)
 const canReadClipboard = computed(() => typeof navigator !== 'undefined' && typeof navigator.clipboard?.read === 'function')
@@ -104,6 +127,7 @@ function addImportedImage(image: InputImage) {
 }
 
 function addFiles(files: Iterable<File>) {
+  if (!canAddMore.value) return
   const candidates = Array.from(files).filter((file) => file.type.startsWith('image/'))
   if (candidates.length) emit('importFiles', candidates)
 }
@@ -135,13 +159,16 @@ function addClipboardFiles(files: FileList) {
   addFiles(files)
 }
 
-defineExpose({ addClipboardFiles })
+defineExpose({ addClipboardFiles, showReferenceManager })
 
 function removeImage(id: string) {
+  if (props.loading || props.referenceImagesBusy) return
   inputImages.value = inputImages.value.filter((img) => img.id !== id)
 }
 
 function clearAllImages() {
+  if (props.loading || props.referenceImagesBusy) return
+  if (!window.confirm('Remove all references from the current workspace? Saved images and history are kept.')) return
   emit('cancelImports')
   inputImages.value = []
 }
@@ -152,7 +179,7 @@ function openFilePicker() {
 
 // Reorder by stable ID: an import can append references while a drag is in progress.
 function moveReference(fromId: string, toId: string) {
-  if (fromId === toId) return
+  if (props.loading || props.referenceImagesBusy || fromId === toId) return
   const items = [...inputImages.value]
   const from = items.findIndex(image => image.id === fromId)
   const to = items.findIndex(image => image.id === toId)
@@ -346,99 +373,65 @@ function onGripCancel(event: PointerEvent) {
       />
     </div>
 
-    <!-- Image upload for image-to-image -->
+    <!-- Compact entry point; actual references are managed in a dedicated dialog. -->
     <div>
-      <div class="flex items-center justify-between mb-1">
-        <label class="block text-sm font-medium text-gray-700 dark:text-gray-300">
-          {{ t('referenceImages') }}
-          <span class="font-normal text-gray-400">({{ inputImages.length }}/{{ maxImages }})</span>
-        </label>
-        <div class="flex items-center gap-2">
-          <button
-            type="button"
-            :disabled="!canAddMore || !canReadClipboard"
-            :title="clipboardButtonTitle"
-            :aria-label="t('importFromClipboard')"
-            class="rounded p-0.5 text-violet-600 dark:text-violet-400 hover:text-violet-700 dark:hover:text-violet-300 disabled:text-gray-400 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-violet-500 cursor-pointer"
-            @click="importFromClipboard"
-          >
-            <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M9 5H7a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-2M9 5a2 2 0 012-2h2a2 2 0 012 2M9 5a2 2 0 002 2h2a2 2 0 002-2m-1 8h6m-3-3v6" />
-            </svg>
-          </button>
-          <button
-            v-if="inputImages.length > 0"
-            @click="clearAllImages"
-            class="text-gray-400 hover:text-red-500 transition-colors cursor-pointer"
-            :title="t('clearAll')"
-          >
-            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-            </svg>
-          </button>
-        </div>
-      </div>
-
-      <p v-if="inputImages.length" class="mb-2 text-xs text-gray-500 dark:text-gray-400">Tap Tools below any REF to crop, edit or layer it. REF numbers are the order sent in a new request.</p>
-      <!-- Thumbnail grid with drag reorder -->
-      <div v-if="inputImages.length > 0" data-reference-grid class="flex flex-wrap gap-1.5 mb-2">
-        <div v-for="(img, idx) in inputImages" :key="img.id" :data-reference-id="img.id" class="flex flex-col items-center gap-1">
-        <div
-          :data-reference-id="img.id"
-          draggable="true"
-          @dragstart="onThumbDragStart($event, img.id)"
-          @dragover="onThumbDragOver($event, img.id)"
-          @drop="onThumbDrop($event, img.id)"
-          @dragend="resetDrag"
-          :class="[
-            'group relative w-14 h-14 rounded-md overflow-hidden border-2 cursor-grab active:cursor-grabbing transition-all',
-            dragId === img.id ? 'opacity-60 scale-95' : '',
-            dropId === img.id && dragId !== null && dragId !== img.id ? 'border-violet-500' : 'border-transparent',
-          ]"
-        >
-          <button type="button" class="block h-full w-full cursor-pointer focus-visible:outline-2 focus-visible:outline-violet-500" :disabled="loading || referenceImagesBusy || resizingIds.has(img.id)" :aria-label="'Open tools for reference ' + (idx + 1)" title="Reference image tools" @click="emit('referenceTools', img)">
-            <ReferenceThumbnail :image="img" />
-          </button>
-          <button
-            @click.stop="removeImage(img.id)"
-            class="absolute -top-0.5 -right-0.5 w-4 h-4 bg-red-500 text-white rounded-full text-[10px] leading-none flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
-          >
-            ×
-          </button>
-          <button v-if="inputImages.length > 1" type="button" draggable="false"
-            class="absolute top-0 left-0 z-10 flex h-6 w-6 items-center justify-center rounded-br bg-black/70 text-white cursor-grab active:cursor-grabbing touch-none select-none"
-            :aria-label="'Move reference ' + (idx + 1) + '; use left or right arrow keys'"
-            title="Drag to reorder references"
-            @click.stop @dragstart.prevent.stop
-            @pointerdown="onGripDown($event, img.id)" @pointermove="onGripMove" @pointerup="onGripUp"
-            @pointercancel="onGripCancel" @lostpointercapture="onGripCancel"
-            @keydown.left.prevent.stop="moveAdjacent(img.id, -1)" @keydown.right.prevent.stop="moveAdjacent(img.id, 1)">
-            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="9" cy="5" r="1.7"/><circle cx="15" cy="5" r="1.7"/><circle cx="9" cy="12" r="1.7"/><circle cx="15" cy="12" r="1.7"/><circle cx="9" cy="19" r="1.7"/><circle cx="15" cy="19" r="1.7"/></svg>
-          </button>
-          <span class="pointer-events-none absolute bottom-0 left-0 w-full bg-black/50 text-white text-[9px] text-center leading-tight">
-            {{ idx + 1 }}
-          </span>
-          <div v-if="resizingIds.has(img.id)" class="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/50" role="status" :aria-label="t('referenceImageResizing')">
-            <svg class="h-6 w-6 animate-spin text-white" viewBox="0 0 24 24" aria-hidden="true">
-              <circle class="opacity-30" cx="12" cy="12" r="9" stroke="currentColor" stroke-width="3" fill="none" />
-              <path d="M12 3a9 9 0 019 9" stroke="currentColor" stroke-width="3" stroke-linecap="round" fill="none" />
-            </svg>
-            <span class="sr-only">{{ t('referenceImageResizing') }}</span>
+      <button type="button" class="flex min-h-12 w-full items-center justify-between gap-3 rounded-lg border border-violet-500 px-3 py-2 text-left font-medium text-violet-700 dark:text-violet-300" @click="showReferenceManager = true">
+        <span>References · {{ inputImages.length }}/{{ maxImages }}</span>
+        <span class="text-sm">Manage / Add ›</span>
+      </button>
+      <p v-if="importingReferences" role="status" class="mt-1 text-xs text-violet-600 dark:text-violet-400">Preparing reference images…</p>
+    </div>
+    <Dialog :open="showReferenceManager" class="relative z-40" @close="closeReferenceManager">
+      <div class="fixed inset-0 bg-black/60" aria-hidden="true" />
+      <div class="fixed inset-0 flex items-center justify-center sm:p-4">
+        <DialogPanel data-reference-manager class="flex h-full min-h-0 w-full max-w-3xl flex-col overflow-hidden bg-white text-gray-900 dark:bg-gray-900 dark:text-gray-100 sm:h-[90dvh] sm:rounded-xl">
+          <header class="flex shrink-0 items-center justify-between gap-2 border-b border-gray-200 p-3 dark:border-gray-700">
+            <div><DialogTitle class="text-lg font-semibold">References</DialogTitle><p class="text-xs text-gray-500 dark:text-gray-400">{{ inputImages.length }} / {{ maxImages }} · ordered as sent</p></div>
+            <button type="button" class="min-h-12 rounded-lg bg-violet-600 px-5 font-medium text-white" @click="closeReferenceManager">Done</button>
+          </header>
+          <div v-if="previewReference" class="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <button type="button" class="min-h-11 rounded border px-3" @click="previewReferenceId = null">‹ All references</button>
+              <span class="font-semibold">REF {{ inputImages.findIndex(image => image.id === previewReferenceId) + 1 }} · Original</span>
+            </div>
+            <img :src="previewReferenceUrl" alt="Original reference image" class="mx-auto block h-auto max-w-full object-contain" decoding="async" />
+            <div class="sticky bottom-0 flex justify-between gap-2 bg-white py-2 dark:bg-gray-900">
+              <button type="button" class="min-h-11 rounded border px-3 disabled:opacity-30" :disabled="inputImages[0]?.id === previewReferenceId" @click="movePreview(-1)">← Previous</button>
+              <button type="button" class="min-h-11 rounded border px-3 disabled:opacity-30" :disabled="inputImages[inputImages.length - 1]?.id === previewReferenceId" @click="movePreview(1)">Next →</button>
+            </div>
           </div>
-        </div>
-        <button type="button" class="w-full min-h-8 rounded border border-violet-400 px-1 text-[10px] font-medium text-violet-600 dark:text-violet-300 disabled:opacity-40" :disabled="loading || referenceImagesBusy || resizingIds.has(img.id)" @click="emit('referenceTools', img)">REF {{ idx + 1 }} · Tools</button>
-        <div v-if="inputImages.length > 1" class="flex gap-0.5">
-          <button type="button" :disabled="idx === 0 || loading || referenceImagesBusy" :aria-label="'Move reference ' + (idx + 1) + ' earlier'" title="Move earlier" class="min-h-8 min-w-7 rounded border border-gray-300 dark:border-gray-600 text-sm disabled:opacity-25" @click.stop="moveAdjacent(img.id, -1)">←</button>
-          <button type="button" :disabled="idx === inputImages.length - 1 || loading || referenceImagesBusy" :aria-label="'Move reference ' + (idx + 1) + ' later'" title="Move later" class="min-h-8 min-w-7 rounded border border-gray-300 dark:border-gray-600 text-sm disabled:opacity-25" @click.stop="moveAdjacent(img.id, 1)">→</button>
-        </div>
-        </div>
-      </div>
-
-      <p v-if="inputImages.length > 1" class="mb-2 text-xs text-gray-500 dark:text-gray-400">Drag the dotted handle or tap the arrows. Numbers define reference order.</p>
-      <p v-if="importingReferences" role="status" aria-live="polite" class="mb-2 flex items-center gap-2 text-xs text-violet-600 dark:text-violet-400">
-        <span aria-hidden="true" class="h-4 w-4 animate-spin rounded-full border-2 border-current border-r-transparent"></span>
-        Preparing reference images…
-      </p>
+          <div v-else class="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3">
+            <div class="mb-3 flex flex-wrap gap-2">
+              <button type="button" :disabled="!canAddMore" class="min-h-12 flex-1 rounded-lg bg-violet-600 px-3 font-medium text-white disabled:opacity-40" @click="openFilePicker">+ Add images</button>
+              <button type="button" :disabled="!canAddMore || !canReadClipboard" :title="clipboardButtonTitle" class="min-h-12 rounded-lg border px-3 disabled:opacity-40" @click="importFromClipboard">Paste</button>
+              <button v-if="inputImages.length" type="button" :disabled="loading || referenceImagesBusy" class="min-h-12 rounded-lg border px-3 text-red-600 disabled:opacity-40" @click="clearAllImages">Clear all</button>
+            </div>
+            <input ref="fileInput" type="file" accept="image/*" multiple class="hidden" @change="handleFileSelect" />
+            <p v-if="importingReferences" role="status" aria-live="polite" class="mb-2 text-sm text-violet-600 dark:text-violet-400">Preparing reference images…</p>
+            <p v-if="!inputImages.length" class="mb-3 rounded-lg border border-dashed p-5 text-center text-sm text-gray-500">Add one or more photos. The first becomes REF 1, the next REF 2, and so on.</p>
+            <div v-if="inputImages.length" data-reference-grid class="grid grid-cols-2 gap-3 sm:grid-cols-3">
+              <article v-for="(img, idx) in inputImages" :key="img.id" :data-reference-id="img.id"
+                :draggable="!loading && !referenceImagesBusy" @dragstart="onThumbDragStart($event, img.id)" @dragover="onThumbDragOver($event, img.id)" @drop="onThumbDrop($event, img.id)" @dragend="resetDrag"
+                class="min-w-0 rounded-lg border border-gray-300 p-2 dark:border-gray-700" :class="[dragId === img.id ? 'opacity-60' : '', dropId === img.id && dragId !== img.id ? 'ring-2 ring-violet-500' : '']">
+                <div class="mb-1 flex items-center justify-between gap-1">
+                  <span class="font-semibold">REF {{ idx + 1 }}</span>
+                  <button v-if="inputImages.length > 1" type="button" draggable="false" :disabled="loading || referenceImagesBusy" class="flex h-11 w-11 items-center justify-center rounded border text-xl touch-none select-none disabled:opacity-30" :aria-label="'Drag reference ' + (idx + 1)" @click.stop @dragstart.prevent.stop @pointerdown="onGripDown($event, img.id)" @pointermove="onGripMove" @pointerup="onGripUp" @pointercancel="onGripCancel" @lostpointercapture="onGripCancel" @keydown.left.prevent.stop="moveAdjacent(img.id, -1)" @keydown.right.prevent.stop="moveAdjacent(img.id, 1)">⋮⋮</button>
+                </div>
+                <button type="button" class="relative block aspect-[3/4] w-full overflow-hidden rounded bg-gray-100 dark:bg-gray-800" :aria-label="'View original reference ' + (idx + 1)" @click="previewReferenceId = img.id">
+                  <ReferenceThumbnail :image="img" contain />
+                  <span v-if="resizingIds.has(img.id)" role="status" class="absolute inset-0 flex items-center justify-center bg-black/60 text-xs text-white">Resizing…</span>
+                </button>
+                <div class="mt-2 grid grid-cols-2 gap-1">
+                  <button type="button" :disabled="idx === 0 || loading || referenceImagesBusy" class="min-h-11 rounded border text-lg disabled:opacity-30" :aria-label="'Move REF ' + (idx + 1) + ' earlier'" @click="moveAdjacent(img.id, -1)">←</button>
+                  <button type="button" :disabled="idx === inputImages.length - 1 || loading || referenceImagesBusy" class="min-h-11 rounded border text-lg disabled:opacity-30" :aria-label="'Move REF ' + (idx + 1) + ' later'" @click="moveAdjacent(img.id, 1)">→</button>
+                  <button type="button" :disabled="loading || referenceImagesBusy" class="min-h-11 rounded border text-sm font-medium text-violet-600 dark:text-violet-300 disabled:opacity-40" @click="openManagedReferenceTools(img)">Tools</button>
+                  <button type="button" :disabled="loading || referenceImagesBusy" class="min-h-11 rounded border text-sm text-red-600 dark:text-red-400 disabled:opacity-40" @click="removeImage(img.id)">Remove</button>
+                </div>
+              </article>
+            </div>
+            <div v-if="canAddMore" role="button" tabindex="0" @drop.prevent="handleDrop" @dragover.prevent="dragOver = true" @dragleave="dragOver = false" @click="openFilePicker" @keydown.enter.prevent="openFilePicker" @keydown.space.prevent="openFilePicker" :class="['my-3 rounded-lg border-2 border-dashed p-4 text-center text-sm cursor-pointer', dragOver ? 'border-violet-500' : 'border-gray-300 dark:border-gray-700']">+ Add REF {{ inputImages.length + 1 }} / Drop images here</div>
+            <ReferenceUrlImport v-if="canAddMore" :disabled="loading || importingReferences" @add="addImportedImage" />
+            <div class="mt-3">
       <details class="mb-2 rounded border border-gray-300 p-2 text-xs dark:border-gray-700">
         <summary class="cursor-pointer font-medium">Reference quality · {{ autoResizeUploads ? 'Smart 1600 / JPEG 95%' : 'Original' }}</summary>
         <label class="mt-2 flex items-start gap-2">
@@ -452,36 +445,15 @@ function onGripCancel(event: PointerEvent) {
         <p class="mt-2 text-gray-500 dark:text-gray-400">For exact originals, turn off Smart and decline the optional resize dialog.</p>
       </details>
       <p v-if="inputImages.length && referenceTotalBytes !== undefined" class="mb-2 text-xs text-gray-500 dark:text-gray-400">Reference payload: {{ (referenceTotalBytes / 1000000).toFixed(2) }} MB · before Base64 overhead</p>
-      <!-- Upload zone -->
-      <div
-        v-if="canAddMore"
-        @drop.prevent="handleDrop"
-        @dragover.prevent="dragOver = true"
-        @dragleave="dragOver = false"
-        @click="openFilePicker"
-        role="button"
-        tabindex="0"
-        :aria-busy="importingReferences"
-        @keydown.enter.prevent="openFilePicker"
-        @keydown.space.prevent="openFilePicker"
-        :class="[
-          'flex flex-col items-center justify-center rounded-lg border-2 border-dashed cursor-pointer transition-colors',
-          inputImages.length > 0 ? 'p-3' : 'p-6',
-          dragOver
-            ? 'border-violet-500 bg-violet-50 dark:bg-violet-900/20'
-            : 'border-gray-300 dark:border-gray-700 hover:border-gray-400 dark:hover:border-gray-600',
-        ]"
-      >
-        <svg class="w-6 h-6 text-gray-400 mb-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
-        </svg>
-        <p class="text-xs text-gray-500 dark:text-gray-400">
-          {{ inputImages.length > 0 ? t('addMoreImages') : t('dropImages') }}
-        </p>
+
+            </div>
+          </div>
+          <footer class="shrink-0 border-t border-gray-200 p-3 dark:border-gray-700">
+            <button type="button" class="min-h-12 w-full rounded-lg bg-violet-600 px-4 font-medium text-white" @click="closeReferenceManager">Done · {{ inputImages.length }} References</button>
+          </footer>
+        </DialogPanel>
       </div>
-      <input ref="fileInput" type="file" accept="image/*" multiple class="hidden" @change="handleFileSelect" />
-      <ReferenceUrlImport v-if="canAddMore" :disabled="loading || importingReferences" @add="addImportedImage" />
-    </div>
+    </Dialog>
 
     <!-- Generate + Cancel buttons -->
     <div class="flex gap-2">
