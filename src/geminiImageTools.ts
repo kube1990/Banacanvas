@@ -48,7 +48,13 @@ export function buildInteractionRequest(images: InputImage[], prompt: string, co
   if (config.previousInteractionId && !session) throw new Error('Previous interaction requires an explicit session.')
   if (session && config.previousInteractionId && images.length) throw new Error('Continue with text only; start a new session to change references.')
   if (task && (config.googleSearch || config.googleImageSearch)) throw new Error('Native tools require search OFF.')
-  if (task === 'mask' && (images.length !== 2 || images.some(i => i.mimeType !== 'image/png'))) throw new Error('Hard mask requires exactly two matching PNGs.')
+  if (task === 'mask') {
+    if (images.length !== 2 || images.some(i => i.mimeType !== 'image/png')) throw new Error('Hard mask requires exactly two matching PNGs.')
+    const base = readPngHeader(images[0]!.base64), mask = readPngHeader(images[1]!.base64)
+    if (!base || !mask || base.width !== mask.width || base.height !== mask.height || Math.max(base.width, base.height) > 2048) {
+      throw new Error('Hard mask requires matching PNG dimensions with longest side at most 2048 pixels.')
+    }
+  }
   if ((task === 'upscale' || task === 'decompose' || task === 'perception') && images.length !== 1) throw new Error('Select exactly one source image.')
   if (task !== 'upscale' && !prompt.trim()) throw new Error('Enter an instruction.')
   const searchTypes = [
