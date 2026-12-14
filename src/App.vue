@@ -439,7 +439,8 @@ const nativeSource = computed<InputImage | undefined>(() => {
   if (!resultImage.value || !resultMimeType.value || batchResults.value.length) return undefined
   return { id: 'native-result', base64: resultImage.value, mimeType: resultMimeType.value }
 })
-const nativeBusy = computed(() => loading.value || referenceImagesBusy.value || !!regionSource.value || !!extractSource.value || showLocalLayers.value || !!referenceToolsSource.value)
+const nativePreparing = ref(false)
+const nativeBusy = computed(() => nativePreparing.value || loading.value || referenceImagesBusy.value || !!regionSource.value || !!extractSource.value || showLocalLayers.value || !!referenceToolsSource.value)
 type NativeAction = 'start' | 'continue' | 'png' | 'extract' | 'decompose' | 'upscale' | 'segment' | 'depth' | 'normals'
 async function runNative(action: NativeAction) {
   if (!canRegionEdit.value || nativeBusy.value) return
@@ -471,14 +472,22 @@ async function runNative(action: NativeAction) {
       requestConfig = { ...requestConfig, imageBackground: 'transparent', thinkingLevel: 'MEDIUM' }
       requestPrompt = 'Isolate this object onto a genuinely transparent background. Preserve the visible geometry and detail. Object: ' + instruction
     } else if (action === 'decompose') {
-      requestConfig = { ...requestConfig, nativeTask: 'decompose', thinkingLevel: 'HIGH' }
-      requestPrompt = 'Decompose the input into separate aligned raster PNG layers: one opaque reconstructed background followed by transparent foreground object layers in bottom-to-top order. Return each layer as its own image, not a collage or contact sheet. Preserve canvas positions and visible details. ' + instruction
+      nativePreparing.value = true
+      try {
+        const { width, height } = await getReferencePreview(source)
+        requestConfig = { ...requestConfig, aspectRatio: closestAspectRatio(width, height, getAspectRatios(GEMINI_NANO_BANANA_3_MODEL)), nativeTask: 'decompose', thinkingLevel: 'HIGH' }
+      } catch {
+        showToast('Cannot read source dimensions for layer registration. No request sent.', 'error')
+        return
+      } finally { nativePreparing.value = false }
+      if (loading.value || !canRegionEdit.value) return
+      requestPrompt = 'Separate this source into 3–6 full-canvas PNG layers. Return the inpainted opaque background first, then transparent foreground layers in stacking order. Every layer must retain the original canvas coordinates, dimensions, scale and registration. Do not crop, center or assemble a contact sheet. ' + instruction
     } else {
       requestConfig = { ...requestConfig, nativeTask: 'perception', thinkingLevel: 'HIGH' }
       const tasks = {
         segment: 'Generate a pixel-aligned instance segmentation image of the input, with each distinct object a different solid color on black. No gradients, text, outlines or original texture.',
-        depth: 'Generate a pixel-aligned estimated relative depth map of the input, nearer surfaces brighter and farther surfaces darker. Smooth grayscale only, no original textures, shadows or labels. This is a visual estimate, not a calibrated measurement.',
-        normals: 'Generate an estimated camera-space surface normal map aligned with the input. Encode nx, ny, nz as RGB using R=(1-nx)/2, G=(1+ny)/2, B=(1+nz)/2, with x right, y up, z toward camera. Remove lighting, shadows and textures.',
+        depth: 'Estimate monocular metric depth for every pixel using a continuous RGB depth palette: black=0m, dark red=0.38m, red=0.80m, orange=1.28m, yellow=1.83m, yellow-green=2.47m, green=3.23m, aquamarine=4.14m, cyan=5.28m, sky blue=6.73m, blue=8.71m, violet=11.6m, magenta=16.5m, pink=27.4m, pale pink=50m, white=infinite distance. Interpolate smoothly. No original color, texture, shadows, text or legends. Treat the result as an uncalibrated model estimate.',
+        normals: 'Estimate a pixel-aligned camera-space normal map. Axes: +X right, +Y up, +Z toward the viewer. Encode unit normals in 8-bit RGB: R=255*(1-nx)/2, G=255*(1+ny)/2, B=255*(1+nz)/2. Front-facing RGB (128,128,255), left (255,128,128), right (0,128,128), up (128,255,128), down (128,0,128). Interpolate geometry smoothly, with no original lighting, shadows or texture.',
       }
       requestPrompt = tasks[action] + ' ' + instruction
     }
@@ -753,7 +762,7 @@ function handleHistorySelect(entry: HistoryEntry) {
                 <button type="button" :disabled="nativeBusy || !nativeSource || !nativeInstruction.trim()" class="rounded border px-3 py-2 disabled:opacity-40" @click="runNative('extract')">Extract RGBA</button>
                 <button type="button" :disabled="nativeBusy || !nativeSource" class="rounded border px-3 py-2 disabled:opacity-40" @click="runNative('decompose')">Decompose layers</button>
                 <button type="button" :disabled="nativeBusy || !nativeSource" class="rounded border px-3 py-2 disabled:opacity-40" @click="runNative('segment')">Segmentation map</button>
-                <button type="button" :disabled="nativeBusy || !nativeSource" class="rounded border px-3 py-2 disabled:opacity-40" @click="runNative('depth')">Depth map</button>
+                <button type="button" :disabled="nativeBusy || !nativeSource" class="rounded border px-3 py-2 disabled:opacity-40" @click="runNative('depth')">Metric depth (RGB)</button>
                 <button type="button" :disabled="nativeBusy || !nativeSource" class="rounded border px-3 py-2 disabled:opacity-40" @click="runNative('normals')">Normal map</button>
               </div>
               <div class="flex flex-wrap gap-2 items-center text-xs">

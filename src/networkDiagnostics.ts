@@ -85,6 +85,7 @@ export function measuredJsonPost(
       xhr.open('POST', url, true)
       xhr.setRequestHeader('x-goog-api-key', key)
       xhr.setRequestHeader('Content-Type', 'application/json')
+      xhr.setRequestHeader('Api-Revision', '2026-05-20')
       signal.addEventListener('abort', abort, { once: true })
       sentAt = performance.now()
       if (signal.aborted) { abort(); return }

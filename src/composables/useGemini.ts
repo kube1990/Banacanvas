@@ -106,7 +106,7 @@ export function useGemini() {
   ): Promise<GenerationResult> {
     const response = await fetch(INTERACTIONS_URL, {
       method: 'POST',
-      headers: { 'x-goog-api-key': apiKeyStore.geminiKey, 'Content-Type': 'application/json' },
+      headers: { 'x-goog-api-key': apiKeyStore.geminiKey, 'Content-Type': 'application/json', 'Api-Revision': '2026-05-20' },
       signal,
       body: JSON.stringify(interactionBody(images, prompt, config, false)),
     })
@@ -147,7 +147,7 @@ export function useGemini() {
       let result: any
       try {
         const response = await fetch(INTERACTIONS_URL + '/' + encodeURIComponent(id), {
-          headers: { 'x-goog-api-key': key }, signal, cache: 'no-store',
+          headers: { 'x-goog-api-key': key, 'Api-Revision': '2026-05-20' }, signal, cache: 'no-store',
         })
         if (!response.ok) {
           if (response.status === 404) throw new BackgroundTerminalError('Google no longer has this task (404).')
@@ -174,7 +174,7 @@ export function useGemini() {
 
   async function cancelBackgroundImage(id: string, key: string) {
     const response = await fetch(INTERACTIONS_URL + '/' + encodeURIComponent(id) + '/cancel', {
-      method: 'POST', headers: { 'x-goog-api-key': key },
+      method: 'POST', headers: { 'x-goog-api-key': key, 'Api-Revision': '2026-05-20' },
     })
     if (!response.ok) throw new Error('Cancellation not confirmed (HTTP ' + response.status + ').')
   }
@@ -226,7 +226,19 @@ export function useGemini() {
         const header = readPngHeader(image.imageBase64)
         diagnostics.push('Output ' + (i + 1) + ': ' + image.imageMimeType + (header ? ', ' + header.width + ' x ' + header.height : ', PNG not verified'))
       }
-      if (config.nativeTask === 'decompose' && returnedImageCount < 2) diagnostics.push('Decomposition not confirmed: only one image was returned.')
+      if (config.nativeTask === 'decompose') {
+        const headers = outputs.map(image => readPngHeader(image.imageBase64))
+        const first = headers[0]
+        const registered = Boolean(first && headers.every(h => h && h.width === first.width && h.height === first.height))
+        diagnostics.push('Decomposition count: ' + returnedImageCount + ' (expected 3–6). Matching PNG canvas dimensions: ' + (registered ? 'yes' : 'not confirmed'))
+        for (let i = 1; i < outputs.length; i++) {
+          const image = outputs[i]!
+          diagnostics.push('Foreground layer ' + i + ':', ...await transparencyDiagnostics(image.imageBase64, image.imageMimeType))
+        }
+        if (returnedImageCount < 3 || returnedImageCount > 6 || !registered) diagnostics.push('Decomposition validation incomplete. All returned files retained; inspect them before compositing.')
+      }
+      if (config.nativeTask === 'upscale') diagnostics.push('Upscale requested: ' + (config.nativeOutputSize ?? '2K') + '. Inspect returned PNG dimensions and compare to source; sharpness is not guaranteed.')
+      if (config.nativeTask === 'perception') diagnostics.push('Dense perception output is a model estimate; verify registration and geometry. PNG is requested to retain RGB codes.')
     }
     if (usesNativeBackground(config)) {
       diagnostics.push('Requested background: ' + config.imageBackground)

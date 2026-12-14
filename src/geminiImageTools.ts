@@ -24,7 +24,10 @@ export function interactionImageFormat(config: GenerationConfig) {
     type: 'image' as const, mime_type: 'image/png', image_size: config.nativeOutputSize ?? '2K',
   }
   if (isNativeStudio(config) && config.nativeTask === 'mask') return {
-    type: 'image' as const, mime_type: 'image/png', background: 'opaque',
+    type: 'image' as const, mime_type: 'image/png', image_size: '2K',
+  }
+  if (isNativeStudio(config) && config.nativeTask === 'perception') return {
+    type: 'image' as const, mime_type: 'image/png', image_size: '2K',
   }
   return {
     type: 'image' as const,
@@ -51,8 +54,8 @@ export function buildInteractionRequest(images: InputImage[], prompt: string, co
   if (task === 'mask') {
     if (images.length !== 2 || images.some(i => i.mimeType !== 'image/png')) throw new Error('Hard mask requires exactly two matching PNGs.')
     const base = readPngHeader(images[0]!.base64), mask = readPngHeader(images[1]!.base64)
-    if (!base || !mask || base.width !== mask.width || base.height !== mask.height || Math.max(base.width, base.height) > 2048) {
-      throw new Error('Hard mask requires matching PNG dimensions with longest side at most 2048 pixels.')
+    if (!base || !mask || base.width !== mask.width || base.height !== mask.height || Math.min(base.width, base.height) < 512 || Math.max(base.width, base.height) > 2048) {
+      throw new Error('Hard mask requires matching PNG dimensions, each side 512–2048 pixels in this editor.')
     }
   }
   if ((task === 'upscale' || task === 'decompose' || task === 'perception') && images.length !== 1) throw new Error('Select exactly one source image.')
@@ -62,19 +65,20 @@ export function buildInteractionRequest(images: InputImage[], prompt: string, co
     ...(config.googleImageSearch ? ['image_search'] : []),
   ]
   const imageBlocks = images.map(img => ({ type: 'image', mime_type: img.mimeType, data: img.base64 }))
-  const input = task === 'mask' ? [{
-    type: 'user_input',
-    content: [
-      ...imageBlocks.map((img, i) => ({ ...img, annotations: [{ type: 'image_metadata', reference_type: i === 0 ? 'base_image' : 'mask' }] })),
-      { type: 'text', text: prompt },
-    ],
-  }] : task === 'upscale' ? imageBlocks : [{ type: 'text', text: prompt }, ...imageBlocks]
+  // Gemini Developer API v1beta uses flat image blocks with annotations.
+  const input = task === 'mask' ? [
+    ...imageBlocks.map((img, i) => ({ ...img, annotations: [{ type: 'image_metadata', reference_type: i === 0 ? 'base_image' : 'mask' }] })),
+    { type: 'text', text: prompt },
+  ] : task === 'upscale' ? imageBlocks
+    : task === 'decompose' || task === 'perception' ? [...imageBlocks, { type: 'text', text: prompt }]
+    : [{ type: 'text', text: prompt }, ...imageBlocks]
   const generationConfig = {
     ...(config.thinkingLevel && task !== 'upscale' ? { thinking_level: config.thinkingLevel.toLowerCase() } : {}),
     ...(task === 'upscale' ? { image_config: { task: 'upscale' } } : {}),
   }
   return {
     model: config.model, input,
+    ...(task === 'mask' ? { response_modalities: ['text', 'image'] } : {}),
     ...(searchTypes.length ? { tools: [{ type: 'google_search', search_types: searchTypes }] } : {}),
     response_format: interactionImageFormat(config),
     ...(Object.keys(generationConfig).length ? { generation_config: generationConfig } : {}),

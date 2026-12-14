@@ -165,6 +165,7 @@ function apply(mode: 'annotated' | 'native') {
   for (let i = 3; i < pixels.length; i += 4) { if (pixels[i] > 0) { selected = true; break } }
   if (!selected) { error.value = 'Mark a region first.'; return }
   if (mode === 'native') {
+    if (Math.min(mask.width, mask.height) < 512) { error.value = 'Native mask requires both image dimensions to be at least 512 pixels. No request sent.'; return }
     if (references.value.length) { error.value = 'Native binary mask requires no additional references. Use annotated edit for those.'; return }
     const baseCanvas = document.createElement('canvas')
     baseCanvas.width = mask.width; baseCanvas.height = mask.height
@@ -271,7 +272,7 @@ onBeforeUnmount(() => { disposed = true; document.removeEventListener('keydown',
         <p v-if="error" role="alert" class="text-sm text-red-300">{{ error }}</p>
         <button type="button" :disabled="!canApply" class="rounded-lg bg-violet-600 px-4 py-3 font-semibold disabled:opacity-40" @click="apply('annotated')">Apply Annotated Edit (1 paid request)</button>
         <button type="button" :disabled="!canApply || references.length > 0" class="rounded-lg border border-violet-400 px-4 py-3 font-semibold text-violet-200 disabled:opacity-40" @click="apply('native')">Native Hard Mask (experimental · 1 paid request)</button>
-        <p class="text-xs text-gray-400">Native mask uses matching opaque PNGs at the editor resolution (longest side at most 2048 px), no extra references. Transparency is flattened on white. API support and unchanged outside pixels are not guaranteed. No fallback request.</p>
+        <p class="text-xs text-gray-400">Native mask uses matching opaque PNGs at the editor resolution (each side 512–2048 px), no extra references. Transparency is flattened on white. API support and unchanged outside pixels are not guaranteed. No fallback request.</p>
       </section>
     </div>
   </Teleport>

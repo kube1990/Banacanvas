@@ -60,13 +60,20 @@ describe('native studio request contracts (no live API)', () => {
     expect(withoutNativeStudio({ ...config, nativeSession: true, previousInteractionId: 'parent' })).toEqual(config)
   })
   it('sends a true binary mask role and does not force an output aspect ratio', () => {
-    const req = buildInteractionRequest([source, { ...source, id: 'mask' }], 'Edit area', { ...config, nativeTask: 'mask' })
-    expect(req.input).toEqual([{ type: 'user_input', content: [
-      { type: 'image', mime_type: 'image/png', data: png, annotations: [{ type: 'image_metadata', reference_type: 'base_image' }] },
-      { type: 'image', mime_type: 'image/png', data: png, annotations: [{ type: 'image_metadata', reference_type: 'mask' }] },
+    // Header-only fixture for dimension checks; no live API or image decoding.
+    const bytes = Uint8Array.from(atob(png), c => c.charCodeAt(0))
+    const view = new DataView(bytes.buffer)
+    view.setUint32(16, 512); view.setUint32(20, 512)
+    const maskPng = btoa(String.fromCharCode(...bytes))
+    const base = { ...source, base64: maskPng }
+    const req = buildInteractionRequest([base, { ...base, id: 'mask' }], 'Edit area', { ...config, nativeTask: 'mask' })
+    expect(req.input).toEqual([
+      { type: 'image', mime_type: 'image/png', data: maskPng, annotations: [{ type: 'image_metadata', reference_type: 'base_image' }] },
+      { type: 'image', mime_type: 'image/png', data: maskPng, annotations: [{ type: 'image_metadata', reference_type: 'mask' }] },
       { type: 'text', text: 'Edit area' },
-    ] }])
-    expect(req.response_format).toEqual({ type: 'image', mime_type: 'image/png', background: 'opaque' })
+    ])
+    expect(req.response_modalities).toEqual(['text', 'image'])
+    expect(req.response_format).toEqual({ type: 'image', mime_type: 'image/png', image_size: '2K' })
     expect(() => buildInteractionRequest([source], 'Edit', { ...config, nativeTask: 'mask' })).toThrow()
     expect(() => buildInteractionRequest([source, { ...source, base64: 'invalid' }], 'Edit', { ...config, nativeTask: 'mask' })).toThrow()
   })
@@ -75,6 +82,12 @@ describe('native studio request contracts (no live API)', () => {
     expect(req.input).toEqual([{ type: 'image', mime_type: 'image/png', data: png }])
     expect(req.generation_config).toEqual({ image_config: { task: 'upscale' } })
     expect(req.response_format).toEqual({ type: 'image', image_size: '8K', mime_type: 'image/png' })
+  })
+  it('requests dense perception PNG without forcing the active generation aspect ratio', () => {
+    const req = buildInteractionRequest([source], 'Estimate depth', { ...config, nativeTask: 'perception', thinkingLevel: 'HIGH' })
+    expect(req.input).toEqual([{ type: 'image', mime_type: 'image/png', data: png }, { type: 'text', text: 'Estimate depth' }])
+    expect(req.response_format).toEqual({ type: 'image', mime_type: 'image/png', image_size: '2K' })
+    expect(req.generation_config).toEqual({ thinking_level: 'high' })
   })
   it('requests PNG decomposition with no forced transparent background and keeps every final output in order', () => {
     const req = buildInteractionRequest([source], 'Separate layers', { ...config, nativeTask: 'decompose', imageBackground: 'auto', thinkingLevel: 'HIGH' })
