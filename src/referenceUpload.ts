@@ -2,7 +2,7 @@ import { toRaw } from 'vue'
 import type { InputImage } from './types'
 
 export interface ReferencePreview { width: number; height: number; thumbnail: string }
-type Job = { file: File; autoResizePng?: boolean } | { base64: string; mimeType: string }
+type Job = { file: File; autoResizePng?: boolean } | { base64: string; mimeType: string; optimizeMax?: number }
 type Reply = { id: number; base64?: string; preview: ReferencePreview; error?: string; originalWidth?: number; originalHeight?: number; outputBytes?: number; outputMimeType?: string; timings?: Record<string, number> }
 export interface ReferenceDiagnostic {
   originalWidth?: number
@@ -165,4 +165,36 @@ export function allowFeedbackPaint(): Promise<void> {
     const timer = setTimeout(finish, 100)
     first = requestAnimationFrame(() => { second = requestAnimationFrame(finish) })
   })
+}
+
+export type ReferenceQuality = 'original' | 'detail' | 'smart'
+const requestCopies = new WeakMap<InputImage, Map<number, Promise<InputImage>>>()
+
+/** Explicit request copies; the workspace continues to hold original bytes. */
+export function optimizeReferenceForRequest(image: InputImage, quality: ReferenceQuality): Promise<InputImage> {
+  const key = toRaw(image)
+  if (quality === 'original' || !['image/png', 'image/jpeg', 'image/webp'].includes(key.mimeType)) return Promise.resolve(key)
+  const max = quality === 'detail' ? 2048 : 1600
+  let entries = requestCopies.get(key)
+  if (!entries) { entries = new Map(); requestCopies.set(key, entries) }
+  const cached = entries.get(max)
+  if (cached) return cached
+  // Do not fall back to a heavy main-thread conversion on mobile. Failure is explicit.
+  const job = queue.then(() => runWorker({ base64: key.base64, mimeType: key.mimeType, optimizeMax: max }))
+  queue = job.catch(() => undefined)
+  const pending = job.then(reply => {
+    if (!reply.base64 || !reply.outputMimeType) return key
+    const copy = { ...key, base64: reply.base64, mimeType: reply.outputMimeType }
+    previews.set(copy, Promise.resolve(reply.preview))
+    diagnostics.set(copy, {
+      originalWidth: reply.originalWidth, originalHeight: reply.originalHeight,
+      width: reply.preview.width, height: reply.preview.height,
+      originalBytes: referenceBytes(key.base64), outputBytes: referenceBytes(copy.base64),
+      mimeType: copy.mimeType, totalMs: Math.round(Object.values(reply.timings ?? {}).reduce((a,b) => a+b, 0)),
+      autoResize: true, path: 'worker', stages: reply.timings,
+    })
+    return copy
+  }).catch(error => { entries!.delete(max); throw error })
+  entries.set(max, pending)
+  return pending
 }
