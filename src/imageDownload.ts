@@ -8,7 +8,7 @@ export function getImageDownloadName(config: GenerationConfig, timestamp: number
   const pad = (value: number, length = 2) => String(value).padStart(length, '0')
   const day = `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}`
   const time = `${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}${pad(date.getMilliseconds(), 3)}`
-  return `banacanvas-${model}-${config.imageSize ?? 'auto'}-${day}-${time}-${sequence}`
+  return `banacanvas-${model}-${config.nativeOutputSize ?? config.imageSize ?? 'auto'}-${day}-${time}-${sequence}`
 }
 
 /** Older entries have no saved name and fall back to their original config and timestamp. */
