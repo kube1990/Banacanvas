@@ -8,7 +8,7 @@ function readDataUrl(blob) {
 }
 
 self.onmessage = async ({ data }) => {
-  const { id, file, base64, mimeType, autoResizePng } = data
+  const { id, file, base64, mimeType, autoResizePng, optimizeMax } = data
   const timings = {}
   try {
     let start = performance.now()
@@ -46,9 +46,47 @@ self.onmessage = async ({ data }) => {
         }
         display = resized
       }
+      // Request-only copy. Never replace or mutate the original reference.
+      if (optimizeMax && ['image/png', 'image/jpeg', 'image/webp'].includes(original.type)) {
+        const scale = Math.min(1, optimizeMax / Math.max(originalWidth, originalHeight))
+        const w = Math.max(1, Math.floor(originalWidth * scale))
+        const h = Math.max(1, Math.floor(originalHeight * scale))
+        const candidate = new OffscreenCanvas(w, h)
+        const ctx = candidate.getContext('2d', { willReadFrequently: true })
+        if (!ctx) throw new Error('Optimization canvas unavailable')
+        ctx.imageSmoothingQuality = 'high'
+        ctx.drawImage(bitmap, 0, 0, w, h)
+        // Retain alpha for PNG/WebP. JPEG is intrinsically opaque.
+        let opaque = original.type === 'image/jpeg'
+        if (!opaque) {
+          opaque = true
+          // Check source alpha at full resolution in small strips; downsampling can hide alpha.
+          const strip = new OffscreenCanvas(originalWidth, Math.min(64, originalHeight))
+          const alpha = strip.getContext('2d', { willReadFrequently: true })
+          if (!alpha) throw new Error('Alpha inspection unavailable')
+          for (let y = 0; y < originalHeight && opaque; y += strip.height) {
+            const rows = Math.min(strip.height, originalHeight - y)
+            alpha.clearRect(0, 0, strip.width, strip.height)
+            alpha.drawImage(bitmap, 0, y, originalWidth, rows, 0, 0, originalWidth, rows)
+            const rgba = alpha.getImageData(0, 0, originalWidth, rows).data
+            for (let i = 3; i < rgba.length; i += 4) {
+              if (rgba[i] !== 255) { opaque = false; break }
+            }
+          }
+          strip.width = strip.height = 1
+        }
+        const format = opaque ? 'image/jpeg' : 'image/png'
+        // Keep small JPEGs or transparent PNGs untouched when no resize is needed.
+        if (scale < 1 || original.type !== format) {
+          const encoded = await candidate.convertToBlob({ type: format, quality: 0.95 })
+          if (encoded.type === format && encoded.size < original.size) {
+            payload = encoded; width = w; height = h; display = candidate
+          }
+        }
+      }
       timings.resizeMs = performance.now() - start
       start = performance.now()
-      const raw = file ? await readDataUrl(payload) : undefined
+      const raw = file || (optimizeMax && payload !== original) ? await readDataUrl(payload) : undefined
       timings.readMs = performance.now() - start
       start = performance.now()
       const scale = Math.min(1, 160 / Math.max(width, height))
