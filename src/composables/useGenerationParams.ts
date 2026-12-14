@@ -1,4 +1,5 @@
 import { ref, watch } from 'vue'
+import { withoutNativeStudio } from '../geminiImageTools'
 import {
   DEFAULT_MODEL,
   supportsExplicitImageSearch,
@@ -56,7 +57,7 @@ function resolveModel(modelId: string, provider: Provider): ModelOption {
  * `previousModelId` is the model `base` was configured for.
  */
 function normalizeConfig(base: GenerationConfig, model: ModelOption, previousModelId: string): GenerationConfig {
-  const newConfig = { ...base, model: model.id, provider: model.provider }
+  const newConfig = { ...withoutNativeStudio(base), model: model.id, provider: model.provider }
   // Legacy history may contain this Enterprise-only image option.
   delete newConfig.personGeneration
   newConfig.imageQuality = resolveImageQuality(model.id,
