@@ -11,7 +11,7 @@ import { useEndNotification } from './composables/useEndNotification'
 import { useResizableSidebar } from './composables/useResizableSidebar'
 import { getHistoryInputImages } from './historyImages'
 import { useReferenceImageResize } from './composables/useReferenceImageResize'
-import { allowFeedbackPaint, getReferencePreview, prepareReferenceFile, getReferenceDiagnostic, referenceBytes } from './referenceUpload'
+import { allowFeedbackPaint, getReferencePreview, prepareReferenceFile, getReferenceDiagnostic, referenceBytes, optimizeReferenceForRequest, type ReferenceQuality } from './referenceUpload'
 import { GEMINI_NANO_BANANA_3_MODEL, closestAspectRatio, getAspectRatios, getMaxInputImages } from './config/models'
 import type { GenerationConfig, HistoryEntry, InputImage, ModelOption, ToastType } from './types'
 import { withoutNativeStudio } from './geminiImageTools'
@@ -190,6 +190,37 @@ function describeEditInputs(inputs: InputImage[], roles: string[]) {
 const inputImages = ref<InputImage[]>([])
 const referenceDiagnostics = computed(() => inputImages.value.map((img, index) => ({ ...getReferenceDiagnostic(img), reference: index + 1, currentBytes: referenceBytes(img.base64), mimeType: img.mimeType })))
 const referenceTotalBytes = computed(() => referenceDiagnostics.value.reduce((sum, row) => sum + row.currentBytes, 0))
+const requestReferenceQuality = ref<ReferenceQuality>('original')
+try {
+  const saved = localStorage.getItem('banacanvas-request-reference-quality')
+  if (saved === 'smart' || saved === 'detail') requestReferenceQuality.value = saved
+} catch { /* optional preference */ }
+watch(requestReferenceQuality, quality => {
+  try { localStorage.setItem('banacanvas-request-reference-quality', quality) } catch { /* optional preference */ }
+})
+const preparedReferenceSummary = ref<{ quality: ReferenceQuality; count: number; sourceBytes: number; sentBytes: number; prepareMs: number } | null>(null)
+watch([inputImages, requestReferenceQuality], () => { preparedReferenceSummary.value = null }, { flush: 'sync' })
+async function prepareRequestCopies(images: InputImage[], quality: ReferenceQuality): Promise<InputImage[]> {
+  const started = performance.now()
+  const sourceBytes = images.reduce((sum, image) => sum + referenceBytes(image.base64), 0)
+  const copies: InputImage[] = []
+  for (const image of images) copies.push(await optimizeReferenceForRequest(image, quality))
+  preparedReferenceSummary.value = { quality, count: copies.length, sourceBytes,
+    sentBytes: copies.reduce((sum, image) => sum + referenceBytes(image.base64), 0),
+    prepareMs: Math.round(performance.now() - started) }
+  return copies
+}
+function describeRequestCopies(images: InputImage[]) {
+  return images.map((img, index) => ({ ...getReferenceDiagnostic(img), reference: index + 1, currentBytes: referenceBytes(img.base64), mimeType: img.mimeType }))
+}
+async function previewRequestCopies() {
+  if (nativeBusy.value) return
+  nativePreparing.value = true
+  const images = [...inputImages.value], quality = requestReferenceQuality.value
+  try { await allowFeedbackPaint(); await prepareRequestCopies(images, quality) }
+  catch { showToast('Reference optimization unavailable. Choose Original or try again. No API request sent.', 'error') }
+  finally { nativePreparing.value = false }
+}
 // Bounded local performance samples; no reactive writes during long-task delivery.
 const uiPerformanceSamples: Record<string, unknown>[] = []
 const uiPerformanceObservers: PerformanceObserver[] = []
@@ -197,13 +228,21 @@ const uiPerformanceTypes: string[] = []
 const uiPerformanceSnapshot = ref<Record<string, unknown> | null>(null)
 function observeUiPerformance() {
   if (typeof PerformanceObserver === 'undefined') return
-  for (const type of ['longtask', 'long-animation-frame']) {
+  for (const type of ['longtask', 'long-animation-frame', 'event']) {
     if (!PerformanceObserver.supportedEntryTypes?.includes(type)) continue
     try {
       const observer = new PerformanceObserver(list => {
         for (const entry of list.getEntries()) {
-          const detail = entry as PerformanceEntry & { blockingDuration?: number; scripts?: Array<{ sourceURL?: string; sourceFunctionName?: string; duration?: number; forcedStyleAndLayoutDuration?: number }> }
+          const detail = entry as PerformanceEntry & { blockingDuration?: number; processingStart?: number; processingEnd?: number; interactionId?: number; target?: Node | null; scripts?: Array<{ sourceURL?: string; sourceFunctionName?: string; duration?: number; forcedStyleAndLayoutDuration?: number }> }
+          if (type === 'event' && !detail.interactionId) continue
+          const target = detail.target instanceof Element ? detail.target : null
           uiPerformanceSamples.push({
+            ...(type === 'event' ? { event: entry.name, interactionId: detail.interactionId,
+              target: target ? target.tagName.toLowerCase() + (target.id ? '#' + target.id : '') : undefined,
+              inputDelayMs: detail.processingStart === undefined ? undefined : Math.max(0, Math.round(detail.processingStart - entry.startTime)),
+              processingMs: detail.processingStart === undefined || detail.processingEnd === undefined ? undefined : Math.max(0, Math.round(detail.processingEnd - detail.processingStart)),
+              presentationDelayMs: detail.processingEnd === undefined ? undefined : Math.max(0, Math.round(entry.startTime + entry.duration - detail.processingEnd)),
+            } : {}),
             type: entry.entryType, startMs: Math.round(entry.startTime), durationMs: Math.round(entry.duration),
             blockingDurationMs: detail.blockingDuration,
             scripts: detail.scripts?.slice(0, 5).map(script => ({
@@ -215,7 +254,7 @@ function observeUiPerformance() {
           if (uiPerformanceSamples.length > 40) uiPerformanceSamples.shift()
         }
       })
-      observer.observe({ type, buffered: true })
+      observer.observe(type === 'event' ? { type, buffered: true, durationThreshold: 40 } : { type, buffered: true })
       uiPerformanceObservers.push(observer)
       uiPerformanceTypes.push(type)
     } catch { /* browser may not expose this entry type */ }
@@ -225,7 +264,7 @@ function snapshotUiPerformance() {
   uiPerformanceSnapshot.value = { supportedTypes: [...uiPerformanceTypes], timeOrigin: performance.timeOrigin,
     capturedAtEpochMs: Date.now(), recentEntries: [...uiPerformanceSamples] }
 }
-const diagnosticsText = computed(() => JSON.stringify({ version: 'network-diagnostics-v2-jpeg95', currentReferences: referenceDiagnostics.value, currentReferenceTotalBytes: referenceTotalBytes.value, latestBackgroundGeneration: generationTiming.value, lastRegionEditInputs: lastEditInputs.value, uiPerformance: uiPerformanceSnapshot.value, note: 'XHR upload milestones are browser-reported, not server-acknowledged. Upload time can include connection setup/preflight; time after upload until response headers includes network and server processing, not pure inference. Missing events are not estimated. Retrieval includes polling and suspension. Current references may differ from the last generation.' }, null, 2))
+const diagnosticsText = computed(() => JSON.stringify({ version: 'performance-reference-v3', requestReferenceQuality: requestReferenceQuality.value, preparedReferenceSummary: preparedReferenceSummary.value, currentReferences: referenceDiagnostics.value, currentReferenceTotalBytes: referenceTotalBytes.value, latestBackgroundGeneration: generationTiming.value, lastRegionEditInputs: lastEditInputs.value, uiPerformance: uiPerformanceSnapshot.value, note: 'XHR upload milestones are browser-reported, not server-acknowledged. Upload time can include connection setup/preflight; time after upload until response headers includes network and server processing, not pure inference. Missing events are not estimated. Retrieval includes polling and suspension. Current references may differ from the last generation.' }, null, 2))
 const generationClockNow = ref(Date.now())
 const generationClockActive = computed(() => typeof generationTiming.value.startedAtEpochMs === 'number' && generationTiming.value.attemptEndedAtEpochMs === undefined)
 watch(generationClockActive, (active, _previous, onCleanup) => {
@@ -524,12 +563,21 @@ async function handleGenerate() {
     showApiKeyDialog.value = true
     return
   }
+  if (canRegionEdit.value && (config.value.batchSize ?? 1) === 1) { await runNative('start'); return }
+  const instruction = prompt.value
+  const requestConfig = { ...withoutNativeStudio(config.value), model: selectedModel.value.id, provider }
+  const sources = [...inputImages.value], quality = requestReferenceQuality.value
+  let prepared: InputImage[]
+  nativePreparing.value = true
+  try { if (quality !== 'original') await allowFeedbackPaint(); prepared = await prepareRequestCopies(sources, quality) }
+  catch { showToast('Reference optimization failed. Choose Original or try again. No API request sent.', 'error'); return }
+  finally { nativePreparing.value = false }
   regionBefore.value = null
   await generate({
-    prompt: prompt.value,
-    config: { ...withoutNativeStudio(config.value), model: selectedModel.value.id, provider },
-    inputImages: inputImages.value.map((image) => ({ ...image })),
-    referenceDiagnostics: referenceDiagnostics.value.map(row => ({ ...row })),
+    prompt: instruction,
+    config: requestConfig,
+    inputImages: prepared,
+    referenceDiagnostics: describeRequestCopies(prepared),
   })
 }
 
@@ -595,9 +643,18 @@ async function runNative(action: NativeAction) {
       requestPrompt = tasks[action] + (nativeUseToolPrompt.value ? ' ' + instruction : '')
     }
   }
+  if (action === 'start' || action === 'png') {
+    const quality = requestReferenceQuality.value
+    nativePreparing.value = true
+    try { if (quality !== 'original') await allowFeedbackPaint(); inputs = await prepareRequestCopies(inputs, quality) }
+    catch { showToast('Reference optimization failed. Choose Original or try again. No API request sent.', 'error'); return }
+    finally { nativePreparing.value = false }
+  } else if (action === 'continue') {
+    preparedReferenceSummary.value = { quality: requestReferenceQuality.value, count: 0, sourceBytes: 0, sentBytes: 0, prepareMs: 0 }
+  }
   regionBefore.value = null
   await generate({ prompt: requestPrompt, config: requestConfig, inputImages: inputs,
-    referenceDiagnostics: inputs.map((img, index) => ({ ...getReferenceDiagnostic(img), reference: index + 1, currentBytes: referenceBytes(img.base64), mimeType: img.mimeType })) })
+    referenceDiagnostics: describeRequestCopies(inputs) })
   // Never submit or retry a paid request automatically.
   // Clear successful session instructions to avoid resending the same edit by accident.
   if (!errorMessage.value && (action === 'start' || action === 'continue') && prompt.value.trim() === instruction) prompt.value = ''
@@ -745,6 +802,13 @@ function handleHistorySelect(entry: HistoryEntry) {
           :importing-references="importingReferences"
           v-model:auto-resize-uploads="autoResizeUploads"
           v-model:resize-as-png="resizeAsPng"
+          v-model:request-reference-quality="requestReferenceQuality"
+          :prepared-reference-summary="preparedReferenceSummary"
+          :request-preparing="nativePreparing"
+          :native-session-mode="canRegionEdit && (config.batchSize ?? 1) === 1"
+          :session-anchor-available="Boolean(resultInteractionId)"
+          @preview-request="previewRequestCopies"
+          @continue-session="runNative('continue')"
           :reference-total-bytes="referenceTotalBytes"
           @import-files="queueReferenceFiles"
           @cancel-imports="cancelReferenceImports"
@@ -779,6 +843,13 @@ function handleHistorySelect(entry: HistoryEntry) {
           :importing-references="importingReferences"
           v-model:auto-resize-uploads="autoResizeUploads"
           v-model:resize-as-png="resizeAsPng"
+          v-model:request-reference-quality="requestReferenceQuality"
+          :prepared-reference-summary="preparedReferenceSummary"
+          :request-preparing="nativePreparing"
+          :native-session-mode="canRegionEdit && (config.batchSize ?? 1) === 1"
+          :session-anchor-available="Boolean(resultInteractionId)"
+          @preview-request="previewRequestCopies"
+          @continue-session="runNative('continue')"
           :reference-total-bytes="referenceTotalBytes"
           @import-files="queueReferenceFiles"
           @cancel-imports="cancelReferenceImports"
@@ -812,7 +883,7 @@ function handleHistorySelect(entry: HistoryEntry) {
           </div>
           <div v-if="generationTiming.requestBodyBytes !== undefined" class="mt-3 space-y-1 text-xs">
             <div class="flex flex-wrap items-center justify-between gap-1">
-              <span>{{ generationTiming.uploadCompleteMs !== undefined ? 'Upload finished (browser)' : generationTiming.outcome === 'submitting' ? 'Sending request' : 'Request upload' }}</span>
+              <span>{{ generationTiming.uploadCompleteMs !== undefined ? 'Upload finished (browser)' : generationTiming.outcome === 'submitting' ? 'Sending request (progress may be unavailable)' : 'Request upload' }}</span>
               <span class="tabular-nums">{{ (Number(generationTiming.uploadReportedBytes ?? 0) / 1000000).toFixed(2) }} / {{ (Number(generationTiming.requestBodyBytes) / 1000000).toFixed(2) }} MB</span>
             </div>
             <progress class="w-full h-2 accent-violet-600" :value="Math.min(Number(generationTiming.uploadReportedBytes ?? 0), Number(generationTiming.requestBodyBytes))" :max="Math.max(1, Number(generationTiming.requestBodyBytes))" aria-label="Browser-reported request upload progress"></progress>
@@ -831,7 +902,7 @@ function handleHistorySelect(entry: HistoryEntry) {
           </div>
           <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">Elapsed includes time in the background and local saving; not pure model inference time.</p>
         </div>
-        <details v-if="inputImages.length || lastEditInputs || Object.keys(generationTiming).length" class="mb-3 rounded-lg border border-gray-200 dark:border-gray-700 p-3 text-xs">
+        <details @toggle="snapshotUiPerformance" v-if="inputImages.length || lastEditInputs || Object.keys(generationTiming).length" class="mb-3 rounded-lg border border-gray-200 dark:border-gray-700 p-3 text-xs">
           <summary class="cursor-pointer font-medium">Diagnostics · current REF {{ (referenceTotalBytes / 1000000).toFixed(2) }} MB</summary>
           <p v-if="lastEditInputs" class="mt-2 text-gray-500 dark:text-gray-400">Last region edit (not current REF): {{ lastEditInputs.kind }} · {{ lastEditInputs.images.length }} images · {{ (lastEditInputs.totalBytes / 1000000).toFixed(2) }} MB before Base64.</p>
           <div v-if="lastEditInputs" class="mt-1 space-y-1">
@@ -860,13 +931,13 @@ function handleHistorySelect(entry: HistoryEntry) {
             <details v-if="canRegionEdit" class="mb-4 rounded-xl border border-violet-400 p-3 space-y-3">
               <summary class="cursor-pointer font-semibold">Native Studio · Sessions &amp; Image Tools</summary>
               <p class="text-xs text-gray-500 dark:text-gray-400">Direct Gemini v1beta only. Each action creates one recoverable background request on Google. Prompts and images are stored by Google. Multiple outputs can be billed separately. No automatic creation retry or fallback. Wait for the saved-task notice before minimizing. Native task support is account-dependent.</p>
-              <p class="text-xs">Use the main Prompt field for Start session, Continue session, Generate PNG and Extract RGBA. Continue sends only the new text and selected session ID. Session instructions clear after a successful turn; find earlier prompts in History.</p>
+              <p class="text-xs">New generation and Continue last session are now also beside the main Prompt. Use that Prompt for Generate PNG and Extract RGBA. Continue sends only the new text and selected session ID. Session instructions clear after a successful turn; find earlier prompts in History.</p>
               <div class="flex flex-wrap gap-2 text-xs">
                 <button type="button" :disabled="nativeBusy || !prompt.trim()" class="rounded-lg bg-violet-600 px-3 py-2 text-white disabled:opacity-40" @click="runNative('start')">Start session</button>
                 <button type="button" :disabled="nativeBusy || !resultInteractionId || !prompt.trim()" class="rounded-lg bg-violet-600 px-3 py-2 text-white disabled:opacity-40" @click="runNative('continue')">Continue session</button>
                 <button type="button" :disabled="nativeBusy || !prompt.trim()" class="rounded-lg border px-3 py-2 disabled:opacity-40" @click="runNative('png')">Generate PNG</button>
               </div>
-              <p role="status" class="text-xs">{{ resultInteractionId ? 'Session anchor available (may expire).' : 'No session anchor. Start a session or select a stored session image from history.' }}</p>
+              <p role="status" class="text-xs">{{ resultInteractionId ? 'Session anchor available (may expire).' : 'No session anchor. Start a new session or select a stored session image from history.' }}</p>
               <label class="flex flex-wrap items-center gap-2 text-xs">Source for tools:
                 <select v-model="nativeSourceChoice" class="rounded border bg-transparent p-1">
                   <option value="result">Current single result</option>
