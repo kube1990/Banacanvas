@@ -10,14 +10,23 @@ export function useEndNotification() {
 
   watch(notifyOnEnd, (val) => {
     localStorage.setItem(NOTIFY_ON_END_KEY, String(val))
-    if (val && Notification.permission === 'default') {
-      Notification.requestPermission()
+    if (val && typeof Notification !== 'undefined' && Notification.permission === 'default') {
+      void Notification.requestPermission().catch(() => undefined)
     }
   })
 
   function notify(success: boolean) {
-    if (!notifyOnEnd.value || Notification.permission !== 'granted') return
-    new Notification(success ? t('notificationSuccess') : t('notificationError'))
+    if (!notifyOnEnd.value || typeof Notification === 'undefined' || Notification.permission !== 'granted') return
+    const title = success ? t('notificationSuccess') : t('notificationError')
+    // Android Chrome does not support the Notification constructor reliably.
+    // Reuse the app's existing PWA worker; this is not Web Push.
+    void (async () => {
+      try {
+        const registration = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : undefined
+        if (registration?.active) await registration.showNotification(title, { tag: 'banacanvas-generation' })
+        else new Notification(title)
+      } catch { /* A notification failure must never fail a completed generation. */ }
+    })()
   }
 
   return { notifyOnEnd, notify }

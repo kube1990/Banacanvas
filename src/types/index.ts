@@ -68,7 +68,35 @@ export interface ImageIdentity {
   batch?: GenerationBatch
 }
 
+export interface GenerationReferenceDiagnostic {
+  reference: number
+  currentBytes: number
+  mimeType: string
+  originalWidth?: number
+  originalHeight?: number
+  width?: number
+  height?: number
+  originalBytes?: number
+  outputBytes?: number
+  totalMs?: number
+  autoResize?: boolean
+  path?: 'worker' | 'fallback'
+  stages?: Record<string, number>
+}
+
+export interface GenerationDiagnosticReport {
+  version: string
+  settings: Pick<GenerationConfig, 'provider' | 'model' | 'imageSize' | 'aspectRatio' | 'thinkingLevel' | 'googleSearch' | 'googleImageSearch' | 'batchSize' | 'imageBackground'>
+  references: GenerationReferenceDiagnostic[]
+  referenceTotalBytes: number
+  timing: Record<string, number | string>
+  outputBytes: number
+  outputMimeType: string
+  usage?: UsageInfo
+}
+
 export interface HistoryEntry extends ImageIdentity {
+  diagnostics?: GenerationDiagnosticReport
   interactionId?: string
   prompt: string
   config: GenerationConfig
@@ -106,7 +134,6 @@ export interface GeneratedImage {
 }
 
 export interface GenerationResult {
-  /** All final image blocks from a single interaction, in returned order. */
   images?: GeneratedImage[]
   interactionId?: string
   imageBase64: string
@@ -117,7 +144,6 @@ export interface GenerationResult {
 }
 
 export interface BatchResultItem {
-  /** This output shares a request's usage, which is accounted for on its first image. */
   sharedUsage?: boolean
   identity?: ImageIdentity
   imageBase64?: string

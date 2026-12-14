@@ -11,6 +11,7 @@ import { useEndNotification } from './composables/useEndNotification'
 import { useResizableSidebar } from './composables/useResizableSidebar'
 import { getHistoryInputImages } from './historyImages'
 import { useReferenceImageResize } from './composables/useReferenceImageResize'
+import { allowFeedbackPaint, getReferencePreview, prepareReferenceFile, getReferenceDiagnostic, referenceBytes } from './referenceUpload'
 import { GEMINI_NANO_BANANA_3_MODEL, closestAspectRatio, getAspectRatios, getMaxInputImages } from './config/models'
 import type { GenerationConfig, HistoryEntry, InputImage, ModelOption, ToastType } from './types'
 import { withoutNativeStudio } from './geminiImageTools'
@@ -58,6 +59,9 @@ const {
 } = useGenerationParams()
 const {
   loading,
+  backgroundStatus,
+  generationTiming,
+  recoverBackgroundJobs,
   resultImage,
   resultInteractionId,
   resultIdentity,
@@ -161,11 +165,82 @@ async function applyRegionEdit(payload: { annotated: string; instruction: string
 
 // Input images (for image-to-image, max 14)
 const inputImages = ref<InputImage[]>([])
-const { resizeAsPng, request: resizeRequest, resizingIds, busy: referenceImagesBusy, decide: decideResize, restoreImages } = useReferenceImageResize(
+const referenceDiagnostics = computed(() => inputImages.value.map((img, index) => ({ ...getReferenceDiagnostic(img), reference: index + 1, currentBytes: referenceBytes(img.base64), mimeType: img.mimeType })))
+const referenceTotalBytes = computed(() => referenceDiagnostics.value.reduce((sum, row) => sum + row.currentBytes, 0))
+const diagnosticsText = computed(() => JSON.stringify({ version: 'network-diagnostics-v2-jpeg95', currentReferences: referenceDiagnostics.value, currentReferenceTotalBytes: referenceTotalBytes.value, latestBackgroundGeneration: generationTiming.value, note: 'XHR upload milestones are browser-reported, not server-acknowledged. Upload time can include connection setup/preflight; time after upload until response headers includes network and server processing, not pure inference. Missing events are not estimated. Retrieval includes polling and suspension. Current references may differ from the last generation.' }, null, 2))
+const generationClockNow = ref(Date.now())
+const generationClockActive = computed(() => typeof generationTiming.value.startedAtEpochMs === 'number' && generationTiming.value.attemptEndedAtEpochMs === undefined)
+watch(generationClockActive, (active, _previous, onCleanup) => {
+  generationClockNow.value = Date.now()
+  if (!active) return
+  const timer = window.setInterval(() => { generationClockNow.value = Date.now() }, 250)
+  onCleanup(() => window.clearInterval(timer))
+}, { immediate: true })
+const generationClockElapsed = computed(() => {
+  const start = generationTiming.value.startedAtEpochMs
+  if (typeof start !== 'number') return undefined
+  const stopped = generationTiming.value.attemptElapsedMs
+  return typeof stopped === 'number' ? stopped : Math.max(0, generationClockNow.value - start)
+})
+function formatGenerationClock(ms: unknown) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return '—'
+  const seconds = Math.max(0, Math.floor(ms / 1000))
+  const minutes = Math.floor(seconds / 60)
+  return String(minutes).padStart(2, '0') + ':' + String(seconds % 60).padStart(2, '0')
+}
+const diagnosticsCopied = ref(false)
+async function copyDiagnostics() {
+  try { await navigator.clipboard.writeText(diagnosticsText.value); diagnosticsCopied.value = true; setTimeout(() => { diagnosticsCopied.value = false }, 2000) }
+  catch { showToast('Clipboard unavailable. Expand and copy the diagnostics text manually.', 'info') }
+}
+const { resizeAsPng, request: resizeRequest, resizingIds, busy: resizingReferences, decide: decideResize, restoreImages } = useReferenceImageResize(
   inputImages,
   (message) => showToast(message, 'error'),
 )
 const maxReferenceImages = computed(() => getMaxInputImages(selectedModel.value.id))
+// This applies only to newly picked/dropped/pasted local PNG files, never restored history.
+const autoResizeUploads = ref(true)
+try { autoResizeUploads.value = localStorage.getItem('banacanvas-auto-resize-png-uploads') !== 'false' } catch { /* optional preference */ }
+watch(autoResizeUploads, value => {
+  try { localStorage.setItem('banacanvas-auto-resize-png-uploads', String(value)) } catch { /* optional preference */ }
+})
+const importingCount = ref(0)
+const importingReferences = computed(() => importingCount.value > 0)
+const referenceImagesBusy = computed(() => importingReferences.value || resizingReferences.value)
+let importQueue = Promise.resolve()
+let importEpoch = 0
+
+function cancelReferenceImports() {
+  importEpoch++
+}
+
+// Reference uploads edit the next request's workspace, not the immutable in-flight snapshot.
+// Opening Android's picker can trigger background recovery and transient loading.
+function queueReferenceFiles(files: File[]) {
+  const candidates = files.filter(file => file.type.startsWith('image/'))
+  if (!candidates.length) return
+  const epoch = importEpoch
+  const resizePng = autoResizeUploads.value
+  importingCount.value++
+  importQueue = importQueue.then(async () => {
+    if (epoch !== importEpoch) return
+    await allowFeedbackPaint()
+    for (const file of candidates) {
+      if (epoch !== importEpoch || inputImages.value.length >= maxReferenceImages.value) break
+      try {
+        const image = await prepareReferenceFile(file, resizePng)
+        if (epoch !== importEpoch || inputImages.value.length >= maxReferenceImages.value) break
+        const first = inputImages.value.length === 0
+        inputImages.value = [...inputImages.value, image]
+        if (first) handleFirstImageAdded(image.id)
+      } catch {
+        if (epoch === importEpoch) showToast(t('referenceImageDecodeFailed'), 'error')
+      }
+    }
+  }).catch(() => {
+    if (epoch === importEpoch) showToast(t('referenceImageDecodeFailed'), 'error')
+  }).finally(() => { importingCount.value-- })
+}
 useGenerationShortcut(
   () => prompt.value.trim().length > 0 && !loading.value && !referenceImagesBusy.value && !showModelCatalog.value && !regionSource.value && !showLocalLayers.value && !extractSource.value && !referenceToolsSource.value,
   handleGenerate,
@@ -184,17 +259,13 @@ watch(
       return
     }
     if (busy) return
-    const source = new Image()
-    source.onload = () => {
-      suggestImageAspectRatio(source.naturalWidth, source.naturalHeight)
+    let current = true
+    onCleanup(() => { current = false })
+    void getReferencePreview(image).then(({ width, height }) => {
+      if (!current) return
+      suggestImageAspectRatio(width, height)
       pendingFirstImageId.value = null
-    }
-    source.onerror = () => { pendingFirstImageId.value = null }
-    onCleanup(() => {
-      source.onload = source.onerror = null
-      source.src = ''
-    })
-    source.src = `data:${image.mimeType};base64,${image.base64}`
+    }).catch(() => { if (current) pendingFirstImageId.value = null })
   },
 )
 
@@ -224,6 +295,7 @@ const hasWorkspaceContent = computed(() => Boolean(
 
 function clearWorkspace() {
   if (loading.value) return
+  cancelReferenceImports()
   regionBefore.value = null
   prompt.value = ''
   inputImages.value = []
@@ -313,7 +385,16 @@ function handleHistoryKeydown(event: KeyboardEvent) {
   }
 }
 
+function checkBackgroundOnReturn() {
+  generationClockNow.value = Date.now()
+  if (document.visibilityState !== 'hidden') void recoverBackgroundJobs()
+}
+watch(() => apiKeyStore.geminiKey, () => { checkBackgroundOnReturn() })
 onMounted(() => {
+  document.addEventListener('visibilitychange', checkBackgroundOnReturn)
+  window.addEventListener('online', checkBackgroundOnReturn)
+  window.addEventListener('focus', checkBackgroundOnReturn)
+  checkBackgroundOnReturn()
   document.addEventListener('paste', handlePaste)
   void historyStore.init().catch((e: unknown) => {
     showToast(t('historyLoadFailed', { error: e instanceof Error ? e.message : String(e) }), 'error')
@@ -326,11 +407,15 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   document.removeEventListener('paste', handlePaste)
-  cancelGeneration()
+  document.removeEventListener('visibilitychange', checkBackgroundOnReturn)
+  window.removeEventListener('online', checkBackgroundOnReturn)
+  window.removeEventListener('focus', checkBackgroundOnReturn)
+  cancelReferenceImports()
+  cancelGeneration(true)
 })
 
 async function handleGenerate() {
-  if (referenceImagesBusy.value || regionSource.value || extractSource.value || showLocalLayers.value || referenceToolsSource.value) return
+  if (loading.value || referenceImagesBusy.value || regionSource.value || extractSource.value || showLocalLayers.value || referenceToolsSource.value) return
   const provider = selectedModel.value.provider
   if (!apiKeyStore.hasKeyFor(provider)) {
     showApiKeyDialog.value = true
@@ -341,10 +426,11 @@ async function handleGenerate() {
     prompt: prompt.value,
     config: { ...withoutNativeStudio(config.value), model: selectedModel.value.id, provider },
     inputImages: inputImages.value.map((image) => ({ ...image })),
+    referenceDiagnostics: referenceDiagnostics.value.map(row => ({ ...row })),
   })
 }
 
-// Native tools are explicit; ordinary Generate retains its existing request path.
+// Native tools are explicit; all single Nano Banana 3 requests use the recoverable background transport.
 const nativeInstruction = ref('')
 const nativeSourceChoice = ref<'result' | 'reference'>('result')
 const nativeUpscaleSize = ref<'2K' | '4K' | '8K'>('4K')
@@ -368,14 +454,14 @@ async function runNative(action: NativeAction) {
   if (action === 'start' || action === 'png') {
     requestPrompt = instruction || prompt.value.trim()
     if (!requestPrompt) { showToast('Enter an instruction or main prompt.', 'info'); return }
-    inputs = inputImages.value.map(i => ({ ...i }))
+    inputs = [...inputImages.value]
     requestConfig = { ...basic, nativeSession: action === 'start' }
   } else if (action === 'continue') {
     if (!resultInteractionId.value || !instruction) return
     requestConfig = { ...basic, nativeSession: true, previousInteractionId: resultInteractionId.value }
   } else {
     if (!source) { showToast('Select one uploaded reference or the current single result.', 'info'); return }
-    inputs = [{ ...source }]
+    inputs = [source]
     requestConfig = { ...basic, imageBackground: 'auto', googleSearch: false, googleImageSearch: false, imageSize: '2K' }
     if (action === 'upscale') {
       requestConfig = { ...requestConfig, nativeTask: 'upscale', nativeOutputSize: nativeUpscaleSize.value }
@@ -398,12 +484,14 @@ async function runNative(action: NativeAction) {
     }
   }
   regionBefore.value = null
-  await generate({ prompt: requestPrompt, config: requestConfig, inputImages: inputs })
+  await generate({ prompt: requestPrompt, config: requestConfig, inputImages: inputs,
+    referenceDiagnostics: inputs.map((img, index) => ({ ...getReferenceDiagnostic(img), reference: index + 1, currentBytes: referenceBytes(img.base64), mimeType: img.mimeType })) })
   // Never submit or retry a paid request automatically.
   if (!errorMessage.value) nativeInstruction.value = ''
 }
 
 function restoreHistoryReferences(entry: HistoryEntry) {
+  cancelReferenceImports()
   pendingFirstImageId.value = null
   showAspectRatioDialog.value = false
   restoreImages(getHistoryInputImages(entry).map((image) => ({ ...image, id: crypto.randomUUID() })))
@@ -541,10 +629,15 @@ function handleHistorySelect(entry: HistoryEntry) {
           v-model:input-images="inputImages"
           :resizing-ids="resizingIds"
           :reference-images-busy="referenceImagesBusy"
+          :importing-references="importingReferences"
+          v-model:auto-resize-uploads="autoResizeUploads"
+          :reference-total-bytes="referenceTotalBytes"
+          @import-files="queueReferenceFiles"
+          @cancel-imports="cancelReferenceImports"
           :loading="loading"
           :has-content="hasWorkspaceContent"
           @generate="handleGenerate"
-          @cancel="cancelGeneration"
+          @cancel="cancelGeneration()"
           @clear="clearWorkspace"
           @update:model="changeModel"
           @provider-change="changeProvider"
@@ -569,10 +662,15 @@ function handleHistorySelect(entry: HistoryEntry) {
             v-model:input-images="inputImages"
             :resizing-ids="resizingIds"
             :reference-images-busy="referenceImagesBusy"
+          :importing-references="importingReferences"
+          v-model:auto-resize-uploads="autoResizeUploads"
+          :reference-total-bytes="referenceTotalBytes"
+          @import-files="queueReferenceFiles"
+          @cancel-imports="cancelReferenceImports"
             :loading="loading"
             :has-content="hasWorkspaceContent"
             @generate="handleGenerate"
-            @cancel="cancelGeneration"
+            @cancel="cancelGeneration()"
             @clear="clearWorkspace"
             @update:model="changeModel"
             @provider-change="changeProvider"
@@ -583,6 +681,49 @@ function handleHistorySelect(entry: HistoryEntry) {
           />
         </div>
 
+        <div v-if="generationClockElapsed !== undefined" class="mb-3 rounded-lg border border-gray-200 dark:border-gray-700 p-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p class="text-xs text-gray-500 dark:text-gray-400">{{ generationClockActive ? 'Generation elapsed' : 'Last generation attempt' }}</p>
+              <p class="font-mono text-2xl font-semibold tabular-nums" role="timer" aria-live="off">{{ formatGenerationClock(generationClockElapsed) }}</p>
+              <p class="text-xs text-gray-500 dark:text-gray-400">{{ generationTiming.outcome }}</p>
+            </div>
+            <button type="button" class="rounded-md border border-gray-300 dark:border-gray-600 px-3 py-2 text-xs" @click="copyDiagnostics">{{ diagnosticsCopied ? 'Copied' : 'Copy Diagnostics' }}</button>
+          </div>
+          <div v-if="generationTiming.requestBodyBytes !== undefined" class="mt-3 space-y-1 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-1">
+              <span>{{ generationTiming.uploadCompleteMs !== undefined ? 'Upload finished (browser)' : generationTiming.outcome === 'submitting' ? 'Sending request' : 'Request upload' }}</span>
+              <span class="tabular-nums">{{ (Number(generationTiming.uploadReportedBytes ?? 0) / 1000000).toFixed(2) }} / {{ (Number(generationTiming.requestBodyBytes) / 1000000).toFixed(2) }} MB</span>
+            </div>
+            <progress class="w-full h-2 accent-violet-600" :value="Math.min(Number(generationTiming.uploadReportedBytes ?? 0), Number(generationTiming.requestBodyBytes))" :max="Math.max(1, Number(generationTiming.requestBodyBytes))" aria-label="Browser-reported request upload progress"></progress>
+            <div class="flex flex-wrap gap-x-4 gap-y-1 text-gray-500 dark:text-gray-400">
+              <span v-if="generationTiming.uploadCompleteMs !== undefined">Upload: {{ (Number(generationTiming.uploadCompleteMs) / 1000).toFixed(2) }} s</span>
+              <span v-if="generationTiming.afterUploadUntilHeadersMs !== undefined">After upload → response: {{ (Number(generationTiming.afterUploadUntilHeadersMs) / 1000).toFixed(2) }} s</span>
+              <span v-else-if="generationTiming.uploadCompleteMs !== undefined && generationTiming.outcome === 'submitting'">Waiting for Google response…</span>
+              <span v-if="generationTiming.createHttpStatus !== undefined">HTTP {{ generationTiming.createHttpStatus }}</span>
+            </div>
+            <p class="text-gray-500 dark:text-gray-400">Browser upload progress is not a server acknowledgment.</p>
+          </div>
+          <div class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-gray-500 dark:text-gray-400">
+            <span v-if="generationTiming.readyToMinimizeMs !== undefined">Task saved: {{ (Number(generationTiming.readyToMinimizeMs) / 1000).toFixed(2) }} s</span>
+            <span v-if="generationTiming.imageReceivedMs !== undefined">Image received: {{ (Number(generationTiming.imageReceivedMs) / 1000).toFixed(2) }} s</span>
+            <span v-if="generationTiming.historySaveMs !== undefined">History save: {{ (Number(generationTiming.historySaveMs) / 1000).toFixed(2) }} s</span>
+          </div>
+          <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">Elapsed includes time in the background and local saving; not pure model inference time.</p>
+        </div>
+        <details v-if="inputImages.length || Object.keys(generationTiming).length" class="mb-3 rounded-lg border border-gray-200 dark:border-gray-700 p-3 text-xs">
+          <summary class="cursor-pointer font-medium">Generation &amp; Reference Diagnostics · {{ (referenceTotalBytes / 1000000).toFixed(2) }} MB</summary>
+          <div class="mt-2 flex flex-wrap gap-2 items-center">
+            <button type="button" class="rounded-md border border-gray-300 dark:border-gray-600 px-3 py-2" @click="copyDiagnostics">{{ diagnosticsCopied ? 'Copied' : 'Copy Diagnostics' }}</button>
+            <span v-if="generationTiming.readyToMinimizeMs !== undefined">Ready to minimize: {{ (Number(generationTiming.readyToMinimizeMs) / 1000).toFixed(2) }} s</span>
+          </div>
+          <pre class="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all select-all">{{ diagnosticsText }}</pre>
+        </details>
+        <div v-if="backgroundStatus" class="mb-3 rounded-lg border border-violet-300 bg-violet-50 p-3 text-xs text-violet-900 dark:border-violet-800 dark:bg-violet-950/40 dark:text-violet-200" role="status" aria-live="polite">
+          {{ backgroundStatus }}
+          <button v-if="!loading" type="button" class="ml-2 underline" @click="checkBackgroundOnReturn">Check saved tasks</button>
+        </div>
+        <p v-if="selectedProvider === 'gemini' && selectedModel.id === GEMINI_NANO_BANANA_3_MODEL && (config.batchSize ?? 1) === 1" class="mb-2 text-xs text-gray-500">Single generations run on Google in background mode; prompts and images are stored by Google for recovery.</p>
         <div class="flex-1 flex items-start justify-center">
           <div class="w-full max-w-2xl">
             <div v-if="historySaveError" role="status" class="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
@@ -593,7 +734,7 @@ function handleHistorySelect(entry: HistoryEntry) {
             </div>
             <details v-if="canRegionEdit" class="mb-4 rounded-xl border border-violet-400 p-3 space-y-3">
               <summary class="cursor-pointer font-semibold">Nano Banana 3 · Native Studio (experimental)</summary>
-              <p class="text-xs text-gray-500 dark:text-gray-400">Direct Gemini v1beta only. Each action sends one explicitly requested paid API call; multiple outputs can be billed separately. No automatic retry or fallback. Live account support is not yet verified.</p>
+              <p class="text-xs text-gray-500 dark:text-gray-400">Direct Gemini v1beta only. Each action creates one recoverable background request on Google. Prompts and images are stored by Google. Multiple outputs can be billed separately. No automatic creation retry or fallback. Wait for the saved-task notice before minimizing. Native task support is account-dependent.</p>
               <textarea v-model="nativeInstruction" rows="3" placeholder="Native tool instruction / next session turn" class="w-full rounded-lg border border-gray-400 bg-transparent p-2 text-sm" />
               <p class="text-xs">Session start and PNG use currently uploaded references and the native instruction (or main prompt). Sessions opt in to Google server-side storage. Continue uses only the new instruction and the selected result's stored ID.</p>
               <div class="flex flex-wrap gap-2 text-xs">

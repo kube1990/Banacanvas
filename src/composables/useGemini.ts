@@ -1,4 +1,5 @@
 import { ref } from 'vue'
+import { measuredJsonPost } from '../networkDiagnostics'
 import type { GoogleGenAI } from '@google/genai'
 import { useApiKeyStore } from '../stores/apiKey'
 import type { GenerationConfig, GenerationResult, InputImage, UsageInfo } from '../types'
@@ -15,6 +16,20 @@ function requestSettings(config: GenerationConfig, route: string): string[] {
     'Requested aspect ratio: ' + (config.aspectRatio ?? 'API default'),
     'Requested web search: ' + (config.googleSearch ? 'ON' : 'OFF'),
     'Requested image search: ' + (config.googleImageSearch ? 'ON' : 'OFF')]
+}
+
+export class BackgroundTerminalError extends Error {}
+export class BackgroundCreateRejected extends Error {}
+
+const INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions'
+
+function waitForPoll(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) { reject(new DOMException('Aborted', 'AbortError')); return }
+    const onAbort = () => { clearTimeout(timer); reject(new DOMException('Aborted', 'AbortError')) }
+    const timer = setTimeout(() => { signal.removeEventListener('abort', onAbort); resolve() }, 3000)
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
 }
 
 export function useGemini() {
@@ -81,29 +96,94 @@ export function useGemini() {
       (config.googleSearch || config.googleImageSearch))
   }
 
+  function interactionBody(images: InputImage[], prompt: string, config: GenerationConfig, background: boolean) {
+    const body = buildInteractionRequest(images, prompt, config)
+    return background ? { ...body, store: true, background: true } : body
+  }
+
   async function generateWithSearch(
     images: InputImage[], prompt: string, config: GenerationConfig, signal: AbortSignal,
   ): Promise<GenerationResult> {
-    const searchTypes = [
-      ...(config.googleSearch ? ['web_search'] : []),
-      ...(config.googleImageSearch ? ['image_search'] : []),
-    ]
-    const response = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
+    const response = await fetch(INTERACTIONS_URL, {
       method: 'POST',
-      headers: {
-        'x-goog-api-key': apiKeyStore.geminiKey,
-        'Content-Type': 'application/json',
-        // Do not send Api-Revision: browser CORS preflight can reject this legacy header.
-      },
+      headers: { 'x-goog-api-key': apiKeyStore.geminiKey, 'Content-Type': 'application/json' },
       signal,
-      body: JSON.stringify(buildInteractionRequest(images, prompt, config)),
+      body: JSON.stringify(interactionBody(images, prompt, config, false)),
     })
     if (!response.ok) {
       const body = await response.json().catch(() => null)
       throw new Error('Gemini Interactions HTTP ' + response.status + ': ' +
         (body?.error?.message ?? response.statusText))
     }
-    const result = await response.json()
+    return parseInteraction(await response.json(), config, 'Interactions API')
+  }
+
+  // Exactly one creation POST. Ambiguous transport failures must never cause an automatic second POST.
+  async function createBackgroundImage(images: InputImage[], prompt: string, config: GenerationConfig, key: string, signal: AbortSignal, measure?: (name: string, value: number) => void): Promise<string> {
+    if (!/^[\x21-\x7E]+$/.test(key)) throw new BackgroundCreateRejected('Invalid Gemini API key. No request sent.')
+    const start = performance.now()
+    let body: string
+    try { body = JSON.stringify(interactionBody(images, prompt, config, true)) }
+    catch (error) { throw new BackgroundCreateRejected(error instanceof Error ? error.message : String(error)) }
+    measure?.('requestJsonMs', Math.round(performance.now() - start))
+    // Use XHR only for the single creation POST; GET recovery remains unchanged.
+    const response = await measuredJsonPost(INTERACTIONS_URL, key, body, signal, measure)
+    const read = performance.now()
+    let result: any
+    try { result = JSON.parse(response.text) } catch { result = null }
+    measure?.('createResponseReadMs', Math.round(performance.now() - read))
+    if (response.status < 200 || response.status >= 300) {
+      const message = 'Background creation HTTP ' + response.status + ': ' + (result?.error?.message ?? response.statusText)
+      if ([400,401,403,404,413,422,429].includes(response.status)) throw new BackgroundCreateRejected(message)
+      throw new Error(message)
+    }
+    if (typeof result?.id !== 'string' || !result.id) throw new Error('Google did not return a task ID.')
+    return result.id
+  }
+
+  async function resumeBackgroundImage(id: string, config: GenerationConfig, key: string, signal: AbortSignal, onReconnect: () => void): Promise<GenerationResult> {
+    let failures = 0
+    while (!signal.aborted) {
+      let result: any
+      try {
+        const response = await fetch(INTERACTIONS_URL + '/' + encodeURIComponent(id), {
+          headers: { 'x-goog-api-key': key }, signal, cache: 'no-store',
+        })
+        if (!response.ok) {
+          if (response.status === 404) throw new BackgroundTerminalError('Google no longer has this task (404).')
+          throw new Error('Task lookup HTTP ' + response.status)
+        }
+        result = await response.json()
+        failures = 0
+      } catch (error) {
+        if (signal.aborted || error instanceof BackgroundTerminalError) throw error
+        onReconnect()
+        if (++failures >= 3) throw new Error('Connection lost. The saved task will be checked again automatically.')
+        await waitForPoll(signal)
+        continue
+      }
+      if (result.status === 'completed') return parseInteraction({ ...result, id: result.id ?? id }, config, 'Interactions API (background)')
+      if (['failed', 'cancelled', 'incomplete', 'requires_action'].includes(result.status)) {
+        throw new BackgroundTerminalError('Google task status: ' + result.status + (result.errors ? ' — ' + JSON.stringify(result.errors) : ''))
+      }
+      if (!['queued', 'in_progress', 'pending'].includes(result.status)) throw new Error('Unknown task status: ' + String(result.status))
+      await waitForPoll(signal)
+    }
+    throw new DOMException('Aborted', 'AbortError')
+  }
+
+  async function cancelBackgroundImage(id: string, key: string) {
+    const response = await fetch(INTERACTIONS_URL + '/' + encodeURIComponent(id) + '/cancel', {
+      method: 'POST', headers: { 'x-goog-api-key': key },
+    })
+    if (!response.ok) throw new Error('Cancellation not confirmed (HTTP ' + response.status + ').')
+  }
+
+  async function parseInteraction(result: any, config: GenerationConfig, route: string): Promise<GenerationResult> {
+    const searchTypes = [
+      ...(config.googleSearch ? ['web_search'] : []),
+      ...(config.googleImageSearch ? ['image_search'] : []),
+    ]
     const outputText: string[] = []
     const steps = Array.isArray(result.steps) ? result.steps : []
     const outputs = collectInteractionImages(steps)
@@ -124,7 +204,7 @@ export function useGemini() {
       diagnostics.unshift('Requested model: ' + config.model,
         'Returned model: ' + (result.model ?? 'not reported'),
         'Returned model version: ' + (result.model_version ?? result.modelVersion ?? 'not reported'),
-        ...requestSettings(config, 'Interactions API'))
+        ...requestSettings(config, route))
     }
     for (const searchType of searchTypes) {
       const calls = steps.filter((s: any) => s.type === 'google_search_call' && s.search_type === searchType)
@@ -183,6 +263,9 @@ export function useGemini() {
     externalSignal?: AbortSignal,
   ): Promise<GenerationResult> {
     if (!apiKeyStore.geminiKey) throw new Error(t('apiKeyNotSet'))
+    if (!/^[\x21-\x7E]+$/.test(apiKeyStore.geminiKey)) {
+      throw new Error('Gemini API key contains invalid characters or whitespace. Open API Key settings and paste the key again from Google AI Studio. No request was sent.')
+    }
 
     const managed = !externalSignal
     if (managed) {
@@ -234,6 +317,9 @@ export function useGemini() {
     externalSignal?: AbortSignal,
   ): Promise<GenerationResult> {
     if (!apiKeyStore.geminiKey) throw new Error(t('apiKeyNotSet'))
+    if (!/^[\x21-\x7E]+$/.test(apiKeyStore.geminiKey)) {
+      throw new Error('Gemini API key contains invalid characters or whitespace. Open API Key settings and paste the key again from Google AI Studio. No request was sent.')
+    }
 
     const managed = !externalSignal
     if (managed) {
@@ -374,5 +460,5 @@ export function useGemini() {
     }
   }
 
-  return { loading, error, generateImage, editImage, cancel }
+  return { loading, error, generateImage, editImage, cancel, createBackgroundImage, resumeBackgroundImage, cancelBackgroundImage }
 }

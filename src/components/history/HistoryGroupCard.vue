@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, useId } from 'vue'
+import { computed, useId, ref } from 'vue'
 import HistoryThumbnail from './HistoryThumbnail.vue'
 import type { HistoryGroup, HistoryViewMode } from '../../types'
 import { useI18n } from '../../composables/useI18n'
@@ -27,6 +27,20 @@ const modelName = computed(() => {
 const selectionLabel = computed(() => props.group.entries.length > 1
   ? t('batchGroupTooltip').replace('{count}', String(props.group.entries.length))
   : entry.value.prompt)
+const copyStatus = ref('')
+const reports = computed(() => props.group.entries.filter(item => item.diagnostics).map(item => ({
+  id: item.id, timestamp: item.timestamp, downloadName: item.downloadName, diagnostics: item.diagnostics,
+})))
+async function copyReport() {
+  const json = JSON.stringify(reports.value.length === 1 ? reports.value[0] : reports.value, null, 2)
+  try {
+    await navigator.clipboard.writeText(json)
+    copyStatus.value = 'Copied'
+    setTimeout(() => { copyStatus.value = '' }, 2000)
+  } catch {
+    copyStatus.value = 'Use Export diagnostics'
+  }
+}
 function toggleBatch(event: MouseEvent) {
   emit('toggle', props.group, event.currentTarget as HTMLButtonElement, expansionId)
 }
@@ -73,6 +87,7 @@ function toggleBatch(event: MouseEvent) {
         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
       </svg>
     </button>
+    <button v-if="reports.length" type="button" class="w-full border-t border-gray-100 dark:border-gray-800 px-2 py-2 text-[11px] text-violet-600 dark:text-violet-400 hover:bg-gray-50 dark:hover:bg-gray-800" @click.stop="copyReport">{{ copyStatus || (reports.length > 1 ? 'Copy batch diagnostics' : 'Copy diagnostics') }}</button>
     <template v-if="group.entries.length > 1">
       <button
         type="button" class="flex items-center justify-center gap-1.5 w-full px-3 py-2 text-xs font-medium text-violet-600 dark:text-violet-400 bg-violet-50/60 dark:bg-violet-950/20 border-t border-gray-100 dark:border-gray-800 hover:bg-violet-100 dark:hover:bg-violet-950/40 cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-violet-500"

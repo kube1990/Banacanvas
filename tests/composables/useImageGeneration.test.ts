@@ -22,7 +22,7 @@ async function fakeProvider() {
 
 vi.mock('../../src/composables/useGemini', async () => {
   const api = await fakeProvider()
-  return { useGemini: () => api }
+  return { useGemini: () => api, BackgroundTerminalError: class extends Error {}, BackgroundCreateRejected: class extends Error {} }
 })
 vi.mock('../../src/composables/useOpenRouter', async () => {
   const api = await fakeProvider()
@@ -34,9 +34,11 @@ vi.mock('../../src/composables/useVercelAI', async () => {
 })
 vi.mock('../../src/stores/history', async () => {
   const { vi } = await import('vitest')
-  const store = { addEntry: vi.fn(), entries: [] as HistoryEntry[] }
+  const store = { addEntry: vi.fn(), attachDiagnostics: vi.fn(), entries: [] as HistoryEntry[] }
   return { useHistoryStore: () => store }
 })
+
+vi.mock('../../src/stores/apiKey', () => ({ useApiKeyStore: () => ({ geminiKey: 'fake-local-test-key' }) }))
 
 const providers = {
   gemini: vi.mocked(useGemini()),
@@ -75,6 +77,7 @@ beforeEach(() => {
     api.loading.value = false
   }
   history.addEntry.mockReset()
+  history.attachDiagnostics.mockReset()
   history.entries = []
   toast.mockReset()
   notify.mockReset()
@@ -112,6 +115,7 @@ describe('single generation', () => {
       imageMimeType: 'image/png',
       inputImages: [],
       textResponse: 'text-1',
+      diagnostics: expect.objectContaining({ version: 'generation-history-network-v2-jpeg95' }),
     })
     expect(toast).toHaveBeenCalledWith(en.imageGenerated, 'success')
     expect(notify).toHaveBeenCalledWith(true)
@@ -119,6 +123,16 @@ describe('single generation', () => {
       id: expect.any(String), timestamp: expect.any(Number), downloadName: expect.any(String),
       batch: { id: gen.resultIdentity.value!.id, timestamp: gen.resultIdentity.value!.timestamp, sequence: 1 },
     })
+  })
+
+  it('preserves every output with distinct history identities, without double counting request usage', async () => {
+    providers.gemini.generateImage.mockResolvedValue({ ...result(1, usage(0.05)), images: [result(1), result(2)] })
+    const gen = useImageGeneration({ toast, notify })
+    await gen.generate(request())
+    expect(gen.batchResults.value.map(r => r.imageBase64)).toEqual(['img-1', 'img-2'])
+    expect(history.addEntry).toHaveBeenCalledTimes(2)
+    expect(new Set(history.addEntry.mock.calls.map(([entry]) => entry.id)).size).toBe(2)
+    expect(gen.resultUsage.value?.estimatedCost).toBe(0.05)
   })
 
   it('edits with reference images and stores them without ids', async () => {

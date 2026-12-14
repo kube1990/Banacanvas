@@ -2,7 +2,8 @@ import { defineStore } from 'pinia'
 import { shallowRef } from 'vue'
 import { getHistoryInputImages } from '../historyImages'
 import { backfillHistoryDownloadNames } from '../imageDownload'
-import type { HistoryEntry, ImageIdentity, InputImage } from '../types'
+import type { HistoryEntry, ImageIdentity, InputImage, GenerationDiagnosticReport } from '../types'
+import { putHistoryDiagnostics, readHistoryDiagnostics, deleteHistoryDiagnostics, clearHistoryDiagnostics } from '../historyDiagnostics'
 
 const DB_NAME = 'banacanvas'
 const DB_VERSION = 1
@@ -126,7 +127,9 @@ export const useHistoryStore = defineStore('history', () => {
           } catch { /* Optional naming migration must not prevent reading existing images. */ }
         }
         db = opened
-        entries.value = restored
+        // Older records and ordinary imports do not require the diagnostics database.
+        const reports = await readHistoryDiagnostics().catch(() => new Map<string, GenerationDiagnosticReport>())
+        entries.value = restored.map(entry => reports.has(entry.id) ? { ...entry, diagnostics: reports.get(entry.id) } : entry)
         ready.value = true
         return opened
       } catch (e: unknown) {
@@ -145,10 +148,10 @@ export const useHistoryStore = defineStore('history', () => {
     const database = await init()
     // Preserve the generated output byte-for-byte. Older history records may
     // already contain a transcoded WebP; do not attempt to recreate lost originals.
-    // Keep PNG reference bytes for Nano Banana 3 so segmented assets survive reuse.
-    // Other models and non-PNG references retain existing storage compression.
+    // Keep PNG and JPEG reference bytes for Nano Banana 3, preserving alpha and avoiding repeat lossy encoding.
+    // Other models and formats retain existing storage compression.
     const inputs = await Promise.all(getHistoryInputImages(entry).map((image) =>
-      entry.config.provider === 'gemini' && entry.config.model === 'gemini-nano-banana-3' && image.mimeType === 'image/png'
+      entry.config.provider === 'gemini' && entry.config.model === 'gemini-nano-banana-3' && (image.mimeType === 'image/png' || image.mimeType === 'image/jpeg')
         ? { base64: image.base64, mimeType: image.mimeType }
         : toWebP(image.base64, image.mimeType)))
     const { inputImageBase64: _ib, inputImageMimeType: _im, ...rest } = entry
@@ -163,9 +166,16 @@ export const useHistoryStore = defineStore('history', () => {
     }
 
     await idbWrite(database, (store) => store.put(newEntry))
-    entries.value = [newEntry, ...entries.value]
+    entries.value = [newEntry, ...entries.value.filter(entry => entry.id !== newEntry.id)]
 
     return newEntry
+  }
+
+  async function attachDiagnostics(id: string, report: GenerationDiagnosticReport) {
+    if (!entries.value.some(entry => entry.id === id)) return
+    // Update the visible report immediately. Persist only the small final report.
+    entries.value = entries.value.map(entry => entry.id === id ? { ...entry, diagnostics: report } : entry)
+    await putHistoryDiagnostics(id, report)
   }
 
   async function removeEntries(ids: readonly string[]) {
@@ -176,6 +186,7 @@ export const useHistoryStore = defineStore('history', () => {
       for (const id of idsToRemove) store.delete(id)
     })
     entries.value = entries.value.filter((entry) => !idsToRemove.has(entry.id))
+    await deleteHistoryDiagnostics([...idsToRemove]).catch(() => undefined)
   }
 
   async function removeEntry(id: string) {
@@ -186,6 +197,7 @@ export const useHistoryStore = defineStore('history', () => {
     const database = await init()
     await idbWrite(database, (store) => store.clear())
     entries.value = []
+    await clearHistoryDiagnostics().catch(() => undefined)
   }
 
   async function exportZip(ids?: readonly string[]): Promise<Blob> {
@@ -217,6 +229,8 @@ export const useHistoryStore = defineStore('history', () => {
     }
 
     zip.file('metadata.json', JSON.stringify(metadata, null, 2))
+    const reports = metadata.filter(entry => entry.diagnostics).map(entry => ({ id: entry.id, timestamp: entry.timestamp, downloadName: entry.downloadName, diagnostics: entry.diagnostics }))
+    if (reports.length) zip.file('diagnostics.json', JSON.stringify(reports, null, 2))
     return zip.generateAsync({ type: 'blob', compression: ids ? 'STORE' : 'DEFLATE', compressionOptions: { level: 6 } })
   }
 
@@ -276,11 +290,12 @@ export const useHistoryStore = defineStore('history', () => {
       for (const entry of restoredEntries) store.put(entry)
     })
 
+    if (mode === 'overwrite') await clearHistoryDiagnostics().catch(() => undefined)
     entries.value = (mode === 'overwrite' ? restoredEntries : [...entries.value, ...restoredEntries])
       .sort((a, b) => b.timestamp - a.timestamp)
     return importedEntries.length
   }
 
-  return { entries, initializing, ready, initError, init, addEntry, removeEntry, removeEntries, clearAll, exportZip, importZip }
+  return { entries, initializing, ready, initError, init, addEntry, attachDiagnostics, removeEntry, removeEntries, clearAll, exportZip, importZip }
 })
 
