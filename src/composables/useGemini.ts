@@ -106,7 +106,7 @@ export function useGemini() {
   ): Promise<GenerationResult> {
     const response = await fetch(INTERACTIONS_URL, {
       method: 'POST',
-      headers: { 'x-goog-api-key': apiKeyStore.geminiKey, 'Content-Type': 'application/json', 'Api-Revision': '2026-05-20' },
+      headers: { 'x-goog-api-key': apiKeyStore.geminiKey, 'Content-Type': 'application/json' },
       signal,
       body: JSON.stringify(interactionBody(images, prompt, config, false)),
     })
@@ -147,7 +147,7 @@ export function useGemini() {
       let result: any
       try {
         const response = await fetch(INTERACTIONS_URL + '/' + encodeURIComponent(id), {
-          headers: { 'x-goog-api-key': key, 'Api-Revision': '2026-05-20' }, signal, cache: 'no-store',
+          headers: { 'x-goog-api-key': key }, signal, cache: 'no-store',
         })
         if (!response.ok) {
           if (response.status === 404) throw new BackgroundTerminalError('Google no longer has this task (404).')
@@ -174,7 +174,7 @@ export function useGemini() {
 
   async function cancelBackgroundImage(id: string, key: string) {
     const response = await fetch(INTERACTIONS_URL + '/' + encodeURIComponent(id) + '/cancel', {
-      method: 'POST', headers: { 'x-goog-api-key': key, 'Api-Revision': '2026-05-20' },
+      method: 'POST', headers: { 'x-goog-api-key': key },
     })
     if (!response.ok) throw new Error('Cancellation not confirmed (HTTP ' + response.status + ').')
   }

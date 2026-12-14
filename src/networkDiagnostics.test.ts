@@ -17,7 +17,8 @@ class FakeXHR {
   sendCount = 0
   constructor() { FakeXHR.instances.push(this) }
   open() { this.readyState = 1 }
-  setRequestHeader() {}
+  requestHeaders: Record<string, string> = {}
+  setRequestHeader(name: string, value: string) { this.requestHeaders[name] = value }
   send(body: string) { this.body = body; this.sendCount++; this.upload.onloadstart?.() }
   abort() { this.onabort?.() }
   headers(status = 200) { this.status = status; this.readyState = 2; this.onreadystatechange?.() }
@@ -40,6 +41,7 @@ describe('network diagnostics (mock transport)', () => {
     await expect(pending).resolves.toMatchObject({ status: 200 })
     expect(values).toMatchObject({ requestBodyBytes: 7, uploadReportedBytes: 7, uploadCompleteMs: 500, afterUploadUntilHeadersMs: 1200, createPostUntilHeadersMs: 1700, createResponseDownloadMs: 50 })
     expect(xhr.sendCount).toBe(1)
+    expect(xhr.requestHeaders).toEqual({ 'x-goog-api-key': 'fake', 'Content-Type': 'application/json' })
   })
   it('does not invent upload completion when browser does not report it', async () => {
     const values: Record<string, number> = {}
