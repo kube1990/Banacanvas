@@ -171,6 +171,19 @@ function openFilePicker() {
   fileInput.value?.click()
 }
 
+// Touch-friendly explicit reorder controls, independent of HTML drag events.
+function moveReference(id: string, delta: -1 | 1) {
+  if (props.loading || props.referenceImagesBusy) return
+  const items = [...inputImages.value]
+  const from = items.findIndex(image => image.id === id)
+  const to = from + delta
+  if (from < 0 || to < 0 || to >= items.length) return
+  const [moved] = items.splice(from, 1)
+  if (!moved) return
+  items.splice(to, 0, moved)
+  inputImages.value = items
+}
+
 // Drag reorder handlers
 function onThumbDragStart(idx: number) {
   dragIdx.value = idx
@@ -359,9 +372,8 @@ function onThumbDragEnd() {
 
       <!-- Thumbnail grid with drag reorder -->
       <div v-if="inputImages.length > 0" class="flex flex-wrap gap-1.5 mb-2">
+        <div v-for="(img, idx) in inputImages" :key="img.id" class="flex flex-col items-center gap-1">
         <div
-          v-for="(img, idx) in inputImages"
-          :key="img.id"
           draggable="true"
           @dragstart="onThumbDragStart(idx)"
           @dragover="onThumbDragOver($event, idx)"
@@ -396,6 +408,11 @@ function onThumbDragEnd() {
             </svg>
             <span class="sr-only">{{ t('referenceImageResizing') }}</span>
           </div>
+        </div>
+        <div v-if="inputImages.length > 1" class="flex gap-0.5">
+          <button type="button" :disabled="idx === 0 || loading || referenceImagesBusy" :aria-label="'Move reference ' + (idx + 1) + ' earlier'" title="Move earlier" class="min-h-8 min-w-7 rounded border border-gray-300 dark:border-gray-600 text-sm disabled:opacity-25" @click.stop="moveReference(img.id, -1)">←</button>
+          <button type="button" :disabled="idx === inputImages.length - 1 || loading || referenceImagesBusy" :aria-label="'Move reference ' + (idx + 1) + ' later'" title="Move later" class="min-h-8 min-w-7 rounded border border-gray-300 dark:border-gray-600 text-sm disabled:opacity-25" @click.stop="moveReference(img.id, 1)">→</button>
+        </div>
         </div>
       </div>
 
