@@ -93,7 +93,7 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
       imageMimeType: result.imageMimeType,
       inputImages: request.inputImages.map(({ base64, mimeType }) => ({ base64, mimeType })),
       textResponse: result.textResponse,
-      interactionId: result.interactionId,
+      ...(result.interactionId ? { interactionId: result.interactionId } : {}),
     }
     historyWrites.value++
     try {
