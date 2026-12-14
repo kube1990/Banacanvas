@@ -17,8 +17,8 @@ const props = defineProps<{
   batchProgress?: { current: number; total: number } | null
   canAddReference: boolean
   referenceLimit: number
-  canReplaceReferences: boolean
-  referenceCount: number
+  canReplaceReferences?: boolean
+  referenceCount?: number
   modelId?: string
   provider?: Provider
   generationConfig?: GenerationConfig
@@ -32,6 +32,16 @@ const emit = defineEmits<{
   (e: 'replaceReferences', base64: string, mimeType: string): void
   (e: 'extractRegion', base64: string, mimeType: string): void
 }>()
+
+function reuseSingleResult(replace = false) {
+  const { imageBase64, imageMimeType } = props
+  if (!imageBase64 || !imageMimeType) return
+  if (replace) {
+    if (props.canReplaceReferences) emit('replaceReferences', imageBase64, imageMimeType)
+  } else if (props.canAddReference) {
+    emit('addReference', imageBase64, imageMimeType)
+  }
+}
 
 const showFullscreen = ref(false)
 const fullscreenImage = ref<{ base64: string; mimeType: string } | null>(null)
@@ -466,7 +476,7 @@ const isBatchMode = () => (props.batchResults?.length ?? 0) > 0 || (props.batchP
                 <button v-for="fmt in (['original', 'png', 'jpg', 'webp'] as const)" :key="fmt" type="button" class="rounded border px-2 py-1 text-left" @click="downloadImage(item.imageBase64!, item.imageMimeType!, item.identity, fmt)">{{ fmt === 'original' ? 'Original / stored' : fmt === 'jpg' ? 'JPEG' : fmt.toUpperCase() }}</button>
               </div>
             </details>
-            <button type="button" :disabled="!canAddReference" class="min-h-10 rounded bg-violet-600 px-2 py-1 font-medium text-white disabled:opacity-40" @click="emit('addReference', item.imageBase64!, item.imageMimeType!)">+ Add as REF {{ referenceCount + 1 }}</button>
+            <button type="button" :disabled="!canAddReference" class="min-h-10 rounded bg-violet-600 px-2 py-1 font-medium text-white disabled:opacity-40" @click="emit('addReference', item.imageBase64!, item.imageMimeType!)">+ Add as REF {{ (referenceCount ?? 0) + 1 }}</button>
             <button type="button" :disabled="!canReplaceReferences" class="min-h-10 rounded border border-violet-500 px-2 py-1 text-violet-600 dark:text-violet-300 disabled:opacity-40" @click="emit('replaceReferences', item.imageBase64!, item.imageMimeType!)">Use as only REF</button>
             <button type="button" class="rounded border border-violet-500 px-2 py-1 text-violet-600 dark:text-violet-300" @click="emit('extractRegion',item.imageBase64!,item.imageMimeType!)">Extract</button>
           </div>
@@ -591,8 +601,8 @@ const isBatchMode = () => (props.batchResults?.length ?? 0) > 0 || (props.batchP
           <button v-for="fmt in (['original', 'png', 'jpg', 'webp'] as const)" :key="fmt" type="button" class="rounded border px-3 py-2" @click="downloadImage(imageBase64, imageMimeType!, imageIdentity, fmt)">{{ fmt === 'original' ? 'Original / stored' : fmt === 'jpg' ? 'JPEG' : fmt.toUpperCase() }}</button>
         </div>
       </details>
-      <button type="button" :disabled="!canAddReference" class="min-h-11 rounded-lg bg-violet-600 px-3 py-2 text-sm font-medium text-white disabled:opacity-40" @click="emit('addReference', imageBase64, imageMimeType)">+ Add to References (REF {{ referenceCount + 1 }})</button>
-      <button type="button" :disabled="!canReplaceReferences" class="min-h-11 rounded-lg border border-violet-500 px-3 py-2 text-sm font-medium text-violet-600 dark:text-violet-300 disabled:opacity-40" @click="emit('replaceReferences', imageBase64, imageMimeType)">Use as only REF (REF 1)</button>
+      <button type="button" :disabled="!canAddReference" class="min-h-11 rounded-lg bg-violet-600 px-3 py-2 text-sm font-medium text-white disabled:opacity-40" @click="reuseSingleResult()">+ Add to References (REF {{ (referenceCount ?? 0) + 1 }})</button>
+      <button type="button" :disabled="!canReplaceReferences" class="min-h-11 rounded-lg border border-violet-500 px-3 py-2 text-sm font-medium text-violet-600 dark:text-violet-300 disabled:opacity-40" @click="reuseSingleResult(true)">Use as only REF (REF 1)</button>
       <button type="button" class="rounded-lg border border-violet-500 px-3 py-2 text-sm text-violet-600 dark:text-violet-300" @click="emit('extractRegion',imageBase64,imageMimeType)">Crop / Extract Region · free</button>
       <p class="w-full text-xs text-gray-500 dark:text-gray-400">Reuse the original result directly, without saving or uploading again. Only REF replaces the current reference list after confirmation; neither action starts generation.</p>
       <p class="w-full text-xs text-gray-500 dark:text-gray-400">Tap image for view-only zoom. Crop / Extract Region creates a new reference or file. Original / stored preserves received bytes.</p>
@@ -611,7 +621,7 @@ const isBatchMode = () => (props.batchResults?.length ?? 0) > 0 || (props.batchP
       <div class="absolute top-2 right-2 flex gap-1.5 opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 transition-opacity">
         <button
           v-if="imageMimeType"
-          @click="emit('addReference', imageBase64, imageMimeType)"
+          @click="reuseSingleResult()"
           :disabled="!canAddReference"
           class="rounded-lg bg-black/60 backdrop-blur-sm p-2 text-white hover:bg-black/80 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
           :title="canAddReference ? t('addToReferences') : t('referenceImagesLimitReached').replace('{count}', String(referenceLimit))"
