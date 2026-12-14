@@ -29,6 +29,7 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
   } satisfies Record<Provider, unknown>
 
   const resultImage = ref<string | undefined>()
+  const resultInteractionId = ref<string | undefined>()
   const resultIdentity = ref<ImageIdentity | undefined>()
   const resultMimeType = ref<string | undefined>()
   const resultText = ref<string | undefined>()
@@ -54,6 +55,7 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
 
   function clearResult() {
     resultImage.value = undefined
+    resultInteractionId.value = undefined
     resultIdentity.value = undefined
     resultMimeType.value = undefined
     resultText.value = undefined
@@ -82,7 +84,7 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
       : e instanceof Error ? e.message : String(e)
   }
 
-  async function saveToHistory(request: GenerationRequest, result: { imageBase64: string; imageMimeType: string; textResponse?: string }, identity: ImageIdentity) {
+  async function saveToHistory(request: GenerationRequest, result: { imageBase64: string; imageMimeType: string; textResponse?: string; interactionId?: string }, identity: ImageIdentity) {
     const entry = {
       ...identity,
       prompt: request.prompt,
@@ -91,6 +93,7 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
       imageMimeType: result.imageMimeType,
       inputImages: request.inputImages.map(({ base64, mimeType }) => ({ base64, mimeType })),
       textResponse: result.textResponse,
+      interactionId: result.interactionId,
     }
     historyWrites.value++
     try {
@@ -140,22 +143,33 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
         : await api.generateImage(request.prompt, request.config)
       const elapsedMs = Math.round(performance.now() - startTime)
 
-      resultImage.value = result.imageBase64
       const timestamp = Date.now()
-      const id = crypto.randomUUID()
-      const identity = {
-        id, timestamp,
-        batch: { id, timestamp, sequence: 1 },
-        downloadName: getImageDownloadName(request.config, timestamp),
-      }
-      resultIdentity.value = identity
-      resultMimeType.value = result.imageMimeType
+      const batchId = crypto.randomUUID()
+      const outputs = result.images?.length ? result.images : [result]
       resultText.value = result.textResponse
       resultUsage.value = result.usage
         ? { ...result.usage, elapsedMs }
         : { promptTokenCount: 0, candidatesTokenCount: 0, thoughtsTokenCount: 0, totalTokenCount: 0, elapsedMs }
-
-      await saveToHistory(request, result, identity)
+      for (const [index, image] of outputs.entries()) {
+        const identity = {
+          id: index === 0 ? batchId : crypto.randomUUID(), timestamp,
+          batch: { id: batchId, timestamp, sequence: index + 1 },
+          downloadName: getImageDownloadName(request.config, timestamp, outputs.length > 1 ? index + 1 : undefined),
+        }
+        if (outputs.length === 1) {
+          resultImage.value = image.imageBase64
+          resultMimeType.value = image.imageMimeType
+          resultIdentity.value = identity
+          resultInteractionId.value = result.interactionId
+        } else {
+          batchResults.value = [...batchResults.value, { identity, ...image,
+            textResponse: result.textResponse, usage: index === 0 ? result.usage : undefined,
+            sharedUsage: index > 0 }]
+        }
+        // Multiple outputs have no unambiguous continuation target.
+        await saveToHistory(request, { ...image, textResponse: result.textResponse,
+          interactionId: outputs.length === 1 ? result.interactionId : undefined }, identity)
+      }
 
       if (userCancelled) return
       toast(historySaveError.value ?? t('imageGenerated'), historySaveError.value ? 'info' : 'success')
@@ -188,21 +202,21 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
             ? await api.editImage(request.inputImages, request.prompt, request.config, ac.signal)
             : await api.generateImage(request.prompt, request.config, ac.signal)
 
-          const identity = {
-            id: crypto.randomUUID(),
-            timestamp: Date.now(),
-            batch: { id: batchId, timestamp: batchTimestamp, sequence: index + 1 },
-            downloadName: getImageDownloadName(request.config, batchTimestamp, index + 1),
+          const outputs = result.images?.length ? result.images : [result]
+          for (const [outputIndex, image] of outputs.entries()) {
+            const sequence = outputIndex === 0 ? index + 1 : batchSize + index * 1000 + outputIndex
+            const identity = {
+              id: crypto.randomUUID(),
+              timestamp: Date.now(),
+              batch: { id: batchId, timestamp: batchTimestamp, sequence },
+              downloadName: getImageDownloadName(request.config, batchTimestamp, sequence),
+            }
+            batchResults.value = [...batchResults.value, {
+              identity, ...image, textResponse: result.textResponse,
+              usage: outputIndex === 0 ? result.usage : undefined, sharedUsage: outputIndex > 0,
+            }]
+            await saveToHistory(request, { ...image, textResponse: result.textResponse }, identity)
           }
-          batchResults.value = [...batchResults.value, {
-            identity,
-            imageBase64: result.imageBase64,
-            imageMimeType: result.imageMimeType,
-            textResponse: result.textResponse,
-            usage: result.usage,
-          }]
-
-          await saveToHistory(request, result, identity)
         } catch (e: unknown) {
           const msg = e instanceof Error ? e.message : String(e)
           batchResults.value = [...batchResults.value, { error: msg }]
@@ -219,7 +233,7 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
 
       if (userCancelled) return
 
-      const successCount = batchResults.value.filter((r) => r.imageBase64).length
+      const successCount = batchResults.value.filter((r) => r.imageBase64 && !r.sharedUsage).length
       const message = t('batchComplete').replace('{success}', String(successCount)).replace('{total}', String(batchSize))
       if (historySaveError.value) toast(historySaveError.value, 'error')
       if (successCount === batchSize) {
@@ -252,6 +266,7 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
     if (selected.length === 1) {
       const [entry] = selected
       resultImage.value = entry.imageBase64
+      resultInteractionId.value = entry.interactionId
       resultIdentity.value = getHistoryImageIdentity(entry)
       resultMimeType.value = entry.imageMimeType
       resultText.value = entry.textResponse
@@ -268,6 +283,7 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
   return {
     loading,
     resultImage,
+    resultInteractionId,
     resultIdentity,
     resultMimeType,
     resultText,
@@ -288,6 +304,7 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
 function aggregateUsage(results: BatchResultItem[], elapsedMs: number): UsageInfo {
   const usage: UsageInfo = { promptTokenCount: 0, candidatesTokenCount: 0, thoughtsTokenCount: 0, totalTokenCount: 0, estimatedCost: 0, elapsedMs }
   for (const r of results) {
+    if (r.sharedUsage) continue
     if (r.usage) {
       usage.promptTokenCount += r.usage.promptTokenCount
       usage.candidatesTokenCount += r.usage.candidatesTokenCount
