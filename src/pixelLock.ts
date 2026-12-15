@@ -1,3 +1,4 @@
+import { measureFidelity, featherInsideMask, differenceHeatmap } from './imageFidelity'
 // Pure compositing core: alpha=0 copies source RGBA exactly, alpha=255 copies edit.
 // Source must be opaque for the browser PNG round-trip guarantee.
 export function blendLockedPixels(source: Uint8ClampedArray, edited: Uint8ClampedArray, mask: Uint8ClampedArray) {
@@ -32,7 +33,7 @@ function canvas(w:number,h:number) {
 function png(c:HTMLCanvasElement):Promise<Blob> {
   return new Promise((resolve,reject)=>c.toBlob(b=>b?.type==='image/png'?resolve(b):reject(new Error('PNG encoding failed.')),'image/png'))
 }
-export async function compositePixelLock(source:LocalImage, edited:LocalImage, mask:LocalImage) {
+export async function compositePixelLock(source:LocalImage, edited:LocalImage, mask:LocalImage, feather=0) {
   const [a,b,m]=await Promise.all([load(source),load(edited),load(mask)])
   const w=a.naturalWidth,h=a.naturalHeight
   if(!w||!h||w*h>12000000) throw new Error('Pixel Lock supports up to 12 megapixels per source to limit memory use.')
@@ -51,7 +52,10 @@ export async function compositePixelLock(source:LocalImage, edited:LocalImage, m
     tmp.ctx.imageSmoothingEnabled=false
     tmp.ctx.drawImage(m,0,0,w,h)
     const alpha=tmp.ctx.getImageData(0,0,w,h)
-    const result=blendLockedPixels(original.data,edit.data,alpha.data)
+    const before=measureFidelity(original.data,edit.data,alpha.data)
+    const mapBefore=differenceHeatmap(original.data,edit.data,w,h)
+    const blendedMask=featherInsideMask(alpha.data,w,h,feather)
+    const result=blendLockedPixels(original.data,edit.data,blendedMask)
     const composed=out.ctx.createImageData(w,h)
     composed.data.set(result.output)
     out.ctx.putImageData(composed,0,0)
@@ -66,7 +70,9 @@ export async function compositePixelLock(source:LocalImage, edited:LocalImage, m
         exported[i]===original.data[i] && exported[i+1]===original.data[i+1] &&
         exported[i+2]===original.data[i+2] && exported[i+3]===original.data[i+3]) matching++
       if(matching!==result.protectedPixels) throw new Error('Protected pixel verification failed.')
-      return {blob,width:w,height:h,protectedPixels:result.protectedPixels,totalPixels:result.totalPixels,matching}
+      const after=measureFidelity(original.data,exported,alpha.data)
+      const mapAfter=differenceHeatmap(original.data,exported,w,h)
+      return {blob,width:w,height:h,protectedPixels:result.protectedPixels,totalPixels:result.totalPixels,matching,before,after,mapBefore,mapAfter,feather}
     } finally {bitmap.close()}
   } finally {out.c.width=out.c.height=tmp.c.width=tmp.c.height=0}
 }
