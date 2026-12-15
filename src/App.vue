@@ -656,8 +656,7 @@ async function runNative(action: NativeAction) {
   await generate({ prompt: requestPrompt, config: requestConfig, inputImages: inputs,
     referenceDiagnostics: describeRequestCopies(inputs) })
   // Never submit or retry a paid request automatically.
-  // Clear successful session instructions to avoid resending the same edit by accident.
-  if (!errorMessage.value && (action === 'start' || action === 'continue') && prompt.value.trim() === instruction) prompt.value = ''
+  // Keep the submitted instruction available for an explicit new generation or edit.
 }
 
 function restoreHistoryReferences(entry: HistoryEntry) {
@@ -931,7 +930,7 @@ function handleHistorySelect(entry: HistoryEntry) {
             <details v-if="canRegionEdit" class="mb-4 rounded-xl border border-violet-400 p-3 space-y-3">
               <summary class="cursor-pointer font-semibold">Native Studio · Sessions &amp; Image Tools</summary>
               <p class="text-xs text-gray-500 dark:text-gray-400">Direct Gemini v1beta only. Each action creates one recoverable background request on Google. Prompts and images are stored by Google. Multiple outputs can be billed separately. No automatic creation retry or fallback. Wait for the saved-task notice before minimizing. Native task support is account-dependent.</p>
-              <p class="text-xs">New generation and Continue last session are now also beside the main Prompt. Use that Prompt for Generate PNG and Extract RGBA. Continue sends only the new text and selected session ID. Session instructions clear after a successful turn; find earlier prompts in History.</p>
+              <p class="text-xs">New generation and Continue last session are now also beside the main Prompt. Use that Prompt for Generate PNG and Extract RGBA. Continue sends only the new text and selected session ID. Prompt stays after a successful turn. Start creates a new session using the current prompt and references; replace the text before continuing with a different edit. Earlier prompts remain in History.</p>
               <div class="flex flex-wrap gap-2 text-xs">
                 <button type="button" :disabled="nativeBusy || !prompt.trim()" class="rounded-lg bg-violet-600 px-3 py-2 text-white disabled:opacity-40" @click="runNative('start')">Start session</button>
                 <button type="button" :disabled="nativeBusy || !resultInteractionId || !prompt.trim()" class="rounded-lg bg-violet-600 px-3 py-2 text-white disabled:opacity-40" @click="runNative('continue')">Continue session</button>
