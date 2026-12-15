@@ -2,15 +2,15 @@
 import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
 import type { InputImage } from '../types'
 import ReferenceUrlImport from './ReferenceUrlImport.vue'
-import { readReferenceBlob } from '../referenceUrl'
+
 import type { AssetInfo } from '../assetLibrary'
 import ReferenceThumbnail from './ReferenceThumbnail.vue'
-import { allowFeedbackPaint, referenceBytes } from '../referenceUpload'
+import { allowFeedbackPaint, referenceBytes, prepareReferenceFile, optimizeReferenceForRequest, type RegionReferenceQuality } from '../referenceUpload'
 
 const props = defineProps<{ source: { base64: string; mimeType: string } }>()
 const emit = defineEmits<{
   (e: 'close'): void
-  (e: 'apply', payload: { annotated: string; annotationMimeType: string; instruction: string; width: number; height: number; references: InputImage[]; nativeMask?: { base: string; mask: string } }): void
+  (e: 'apply', payload: { annotated: string; annotationMimeType: string; instruction: string; width: number; height: number; references: InputImage[]; nativeMask?: { base: string; mask: string }; lockMask?: string }): void
 }>()
 type Point = { x: number; y: number }
 type Stroke = { tool: 'brush' | 'eraser' | 'rectangle'; points: Point[]; size: number }
@@ -28,6 +28,35 @@ function scheduleRedraw() {
 }
 function cancelRedraw() { if (redrawFrame) cancelAnimationFrame(redrawFrame); redrawFrame = 0 }
 const references = ref<InputImage[]>([])
+const referenceQuality = ref<RegionReferenceQuality>('compact4k')
+const pixelLock = ref(true)
+const preparedSize = ref('')
+async function readLocalReference(blob: Blob) {
+  if (!['image/png','image/jpeg','image/webp'].includes(blob.type) || !blob.size || blob.size > 32_000_000) throw new Error('Choose a JPEG, PNG or WebP up to 32 MB (local import limit).')
+  const file = blob instanceof File ? blob : new File([blob], 'asset', {type:blob.type})
+  return prepareReferenceFile(file, false)
+}
+async function requestCopies() {
+  const quality=referenceQuality.value
+  const copies: InputImage[]=[]
+  for (const refImage of references.value) copies.push(await optimizeReferenceForRequest(refImage, quality))
+  return copies
+}
+async function previewSizes() {
+  if (readingFiles.value || preparing.value || urlBusy.value) return
+  readingFiles.value=true; error.value=''; preparedSize.value=''
+  try {
+    await allowFeedbackPaint()
+    const copies=await requestCopies()
+    preparedSize.value=copies.map((item,i)=>'REF '+(i+1)+': '+(referenceBytes(item.base64)/1e6).toFixed(2)+' MB').join(' · ') || 'No technical references.'
+  } catch(e) { error.value=e instanceof Error?e.message:String(e) }
+  finally {readingFiles.value=false}
+}
+function checkInlineBudget(parts:string[], instruction:string) {
+  const bytes=parts.reduce((n,p)=>n+p.length,0)+new TextEncoder().encode(instruction).length+65536
+  preparedSize.value='Estimated inline request: '+(bytes/1e6).toFixed(2)+' MB (Base64 + prompt + overhead)'
+  if(bytes>19_000_000) throw new Error(preparedSize.value+'. Above local 19 MB safety budget. Choose a smaller technical reference or source. No API request sent.')
+}
 const readingFiles = ref(false)
 const fileInput = ref<HTMLInputElement | null>(null)
 const referencePanelOpen = ref(false)
@@ -61,14 +90,14 @@ async function addAsset(id: string) {
   assetError.value = ''
   try {
     const { loadAsset } = await import('../assetLibrary')
-    const input = await readReferenceBlob(await loadAsset(id))
+    const input = await readLocalReference(await loadAsset(id))
     if (!disposed) addReference(input)
   } catch (e) {
     if (!disposed) assetError.value = e instanceof Error ? e.message : String(e)
   } finally { readingFiles.value = false }
 }
 function addReference(image: InputImage) {
-  if (!disposed && !preparing.value && references.value.length < 12) references.value = [...references.value, image]
+  if (!disposed && !preparing.value && references.value.length < 12) { references.value = [...references.value, image]; preparedSize.value = '' }
 }
 async function addReferenceFiles(e: Event) {
   const input = e.target as HTMLInputElement
@@ -78,7 +107,7 @@ async function addReferenceFiles(e: Event) {
   error.value = ''
   readingFiles.value = true
   try {
-    for (const file of files.slice(0, 12 - references.value.length)) addReference(await readReferenceBlob(file))
+    for (const file of files.slice(0, 12 - references.value.length)) addReference(await readLocalReference(file))
   } catch (e) { error.value = e instanceof Error ? e.message : String(e) }
   finally { readingFiles.value = false }
 }
@@ -181,7 +210,7 @@ function encodeCanvas(canvas: HTMLCanvasElement, mimeType: string): Promise<{ ba
 async function apply(mode: 'annotated' | 'native') {
   if (!canApply.value || !image.value || !overlay.value) return
   if (mode === 'native' && references.value.length) { error.value = 'Native binary mask requires no additional references. Use annotated edit for those.'; return }
-  const refSnapshot = references.value.map(r => ({ ...r }))
+  const lockRequested = pixelLock.value
   const promptSnapshot = instruction.value.trim()
   const compact = compactAnnotation.value
   const scratch: HTMLCanvasElement[] = []
@@ -198,6 +227,8 @@ async function apply(mode: 'annotated' | 'native') {
     let selected = false
     for (let i = 3; i < pixels.length; i += 4) { if (pixels[i] > 0) { selected = true; break } }
     if (!selected) throw new Error('Mark a region first.')
+    const lockMask = lockRequested ? (await encodeCanvas(mask, 'image/png')).base64 : undefined
+    const refSnapshot = await requestCopies()
     if (mode === 'native') {
       if (Math.min(mask.width, mask.height) < 512) throw new Error('Native mask requires both image dimensions to be at least 512 pixels. No request sent.')
       const baseCanvas = document.createElement('canvas'); scratch.push(baseCanvas)
@@ -220,7 +251,8 @@ async function apply(mode: 'annotated' | 'native') {
       binaryCtx.putImageData(binary,0,0)
       const base = await encodeCanvas(baseCanvas, 'image/png')
       const binaryMask = await encodeCanvas(maskCanvas, 'image/png')
-      if (!disposed) emit('apply', { annotated: '', annotationMimeType: 'image/png', instruction: promptSnapshot, width: mask.width, height: mask.height, references: [], nativeMask: { base: base.base64, mask: binaryMask.base64 } })
+      checkInlineBudget([base.base64,binaryMask.base64],promptSnapshot)
+      if (!disposed) emit('apply', { annotated: '', annotationMimeType: 'image/png', instruction: promptSnapshot, width: mask.width, height: mask.height, references: [], nativeMask: { base: base.base64, mask: binaryMask.base64 }, lockMask })
       return
     }
     const canvas = document.createElement('canvas'); scratch.push(canvas)
@@ -233,7 +265,8 @@ async function apply(mode: 'annotated' | 'native') {
     ctx.drawImage(mask,0,0)
     const width = image.value.naturalWidth, height = image.value.naturalHeight
     const annotated = await encodeCanvas(canvas, compact ? 'image/jpeg' : 'image/png')
-    if (!disposed) emit('apply', { annotated: annotated.base64, annotationMimeType: annotated.mimeType, instruction: promptSnapshot, width, height, references: refSnapshot })
+    checkInlineBudget([props.source.base64,annotated.base64,...refSnapshot.map(r=>r.base64)],promptSnapshot)
+    if (!disposed) emit('apply', { annotated: annotated.base64, annotationMimeType: annotated.mimeType, instruction: promptSnapshot, width, height, references: refSnapshot, lockMask })
   } catch (e) { if (!disposed) error.value = e instanceof Error ? e.message : String(e) }
   finally { for (const canvas of scratch) canvas.width = canvas.height = 0; preparing.value = false }
 }
@@ -268,11 +301,23 @@ onBeforeUnmount(() => { disposed = true; cancelRedraw(); document.removeEventLis
         <div class="rounded-lg border border-gray-700 p-3">
           <div class="mb-2 text-sm font-medium">Technical references ({{ references.length }}/12) · Image 3 onward</div>
           
+          <div class="mb-2 space-y-2">
+            <label class="block text-xs">Technical reference request quality
+              <select v-model="referenceQuality" :disabled="preparing || readingFiles" @change="preparedSize = ''" class="mt-1 w-full rounded border border-gray-500 bg-gray-800 p-2 text-sm">
+                <option value="compact4k">4K Compact · max 4096 px, JPEG 95% if opaque</option>
+                <option value="original">Original · unchanged bytes</option>
+                <option value="detail">Detail · max 2048 px</option>
+                <option value="smart">Smart · max 1600 px</option>
+              </select>
+            </label>
+            <button type="button" :disabled="preparing || readingFiles || urlBusy" @click="previewSizes" class="w-full rounded border border-gray-500 p-2 text-xs">Preview prepared reference sizes · free</button>
+            <p v-if="preparedSize" class="text-xs text-gray-300">{{ preparedSize }}</p>
+          </div>
           <div class="flex flex-wrap gap-2">
             <div v-for="item in references" :key="item.id" class="relative">
               <div class="h-16 w-16 overflow-hidden rounded bg-gray-800"><ReferenceThumbnail :image="item" /></div>
               <span class="block text-[10px] text-gray-400">{{ (referenceBytes(item.base64)/1000000).toFixed(2) }} MB</span>
-              <button type="button" class="absolute right-0 top-0 rounded bg-gray-900 px-1 text-white" aria-label="Remove reference" :disabled="preparing" @click="references = references.filter(r => r.id !== item.id)">×</button>
+              <button type="button" class="absolute right-0 top-0 rounded bg-gray-900 px-1 text-white" aria-label="Remove reference" :disabled="preparing" @click="references = references.filter(r => r.id !== item.id); preparedSize = ''">×</button>
             </div>
           </div>
           <div v-if="references.length < 12" class="mt-2">
@@ -295,21 +340,22 @@ onBeforeUnmount(() => { disposed = true; cancelRedraw(); document.removeEventLis
                   <button v-for="asset in filteredAssets" :key="asset.id" type="button" class="min-w-0 rounded border border-gray-700 bg-gray-800 p-2 text-left disabled:opacity-40" :disabled="readingFiles || asset.size > 4000000" @click="addAsset(asset.id)">
                     <img :src="asset.thumbnail" :alt="asset.name" loading="lazy" class="h-16 w-full object-contain" />
                     <span class="mt-1 block truncate text-xs">{{ asset.name }}</span>
-                    <span class="block truncate text-[10px] text-gray-400">{{ asset.size > 4000000 ? 'Exceeds 4 MB limit' : asset.category }}</span>
+                    <span class="block truncate text-[10px] text-gray-400">{{ asset.size > 32000000 ? 'Exceeds 32 MB local limit' : asset.category }}</span>
                   </button>
                 </div>
                 <p v-if="assetError" role="alert" class="text-xs text-red-300">{{ assetError }}</p>
               </div>
               <ReferenceUrlImport v-else :disabled="preparing || readingFiles" @add="addReference" @busy="urlBusy = $event" />
-              <p class="text-xs text-gray-400">JPEG / PNG / WebP · max 4 MB each.</p>
+              <p class="text-xs text-gray-400">Device and library: JPEG / PNG / WebP · max 32 MB each. URL import retains its 4 MB limit.</p>
             </div>
           </div>
         </div>
         <textarea v-model="instruction" :disabled="preparing" rows="3" placeholder="Describe the change to the marked area..." class="w-full rounded-lg border border-gray-600 bg-gray-800 p-3 text-sm" />
         <p v-if="error" role="alert" class="text-sm text-red-300">{{ error }}</p>
-        <label class="flex items-start gap-2 text-xs text-gray-300"><input v-model="compactAnnotation" type="checkbox" :disabled="preparing" class="mt-0.5 accent-violet-600" /> Compact marked guide (JPEG 95%, same editor resolution; white background if transparent). Uncheck for PNG. Original target and technical references are not recompressed.</label>
-        <p class="text-xs text-gray-400">Annotated Edit sends {{ references.length + 2 }} images: original (Image 1), marked guide (Image 2), then technical references. Original + technical refs: {{ ((referenceBytes(source.base64)+references.reduce((sum,item)=>sum+referenceBytes(item.base64),0))/1000000).toFixed(2) }} MB before guide and Base64 overhead.</p>
+        <label class="flex items-start gap-2 text-xs text-gray-300"><input v-model="compactAnnotation" type="checkbox" :disabled="preparing" class="mt-0.5 accent-violet-600" /> Compact marked guide (JPEG 95%, same editor resolution; white background if transparent). Uncheck for PNG. Original target is unchanged; technical references use the selected request quality.</label>
+        <p class="text-xs text-gray-400">Annotated Edit sends {{ references.length + 2 }} images: original (Image 1), marked guide (Image 2), then technical references. Original + technical refs: {{ ((referenceBytes(source.base64)+references.reduce((sum,item)=>sum+referenceBytes(item.base64),0))/1000000).toFixed(2) }} MB original inputs, before optimization, guide and Base64 overhead.</p>
         <p v-if="preparing" role="status" class="text-sm text-violet-200">Preparing edit locally… no request until encoding completes.</p>
+        <label class="flex items-start gap-2 text-xs text-gray-300"><input v-model="pixelLock" type="checkbox" :disabled="preparing" /> Enable local Pixel Lock after successful edit (free PNG preview/export; opaque images, unchanged composition).</label>
         <button type="button" :disabled="!canApply" class="rounded-lg bg-violet-600 px-4 py-3 font-semibold disabled:opacity-40" @click="apply('annotated')">Apply Annotated Edit (1 paid request)</button>
         <button type="button" :disabled="!canApply || references.length > 0" class="rounded-lg border border-violet-400 px-4 py-3 font-semibold text-violet-200 disabled:opacity-40" @click="apply('native')">Native Hard Mask (experimental · 1 paid request)</button>
         <p class="text-xs text-gray-400">Native mask uses matching opaque PNGs at the editor resolution (each side 512–2048 px), no extra references. Transparency is flattened on white. API support and unchanged outside pixels are not guaranteed. No fallback request.</p>
