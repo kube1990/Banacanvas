@@ -3,8 +3,12 @@ import { ref, shallowRef, onBeforeUnmount } from 'vue'
 import { compositePixelLock } from '../pixelLock'
 import { allowFeedbackPaint } from '../referenceUpload'
 import type { Fidelity } from '../imageFidelity'
+import RegionMaskRefine from './RegionMaskRefine.vue'
 type LocalImage = {base64:string;mimeType:string}
 const props=defineProps<{source:LocalImage;edited:LocalImage;mask:string}>()
+const currentMask=ref(props.mask), protection=ref(''), refining=ref(!props.mask)
+function acceptMask(mask:string,protect:string){currentMask.value=mask;protection.value=protect;refining.value=false;release();report.value='';error.value=''}
+function resetMask(){currentMask.value=props.mask;protection.value='';release();report.value='';error.value='';refining.value=!props.mask}
 const busy=ref(false), error=ref(''), url=ref(''), report=ref('')
 const feather=ref(0), appliedFeather=ref(0)
 const stats=shallowRef<Pick<Awaited<ReturnType<typeof compositePixelLock>>,'before'|'after'>|null>(null)
@@ -27,13 +31,13 @@ function mae(s:Fidelity){return s.mae===null?'—':s.mae.toFixed(3)}
 function psnr(s:Fidelity){return !s.pixels?'—':s.psnr===null?'∞':s.psnr.toFixed(2)+' dB'}
 function leakage(s:Fidelity){return s.pixels?(100*s.changedAbove10/s.pixels).toFixed(2)+'%':'—'}
 async function apply(){
-  if(busy.value) return
+  if(busy.value||!currentMask.value||refining.value) return
   busy.value=true;error.value='';report.value='';release()
   const radius=feather.value
   try {
     await allowFeedbackPaint()
     if(disposed) return
-    const r=await compositePixelLock(props.source,props.edited,{base64:props.mask,mimeType:'image/png'},radius)
+    const r=await compositePixelLock(props.source,props.edited,{base64:currentMask.value,mimeType:'image/png'},radius)
     if(disposed) return
     const before=heatUrl(r.mapBefore),after=heatUrl(r.mapAfter)
     url.value=URL.createObjectURL(r.blob)
@@ -46,13 +50,19 @@ async function apply(){
 </script>
 <template>
   <section class="mt-3 rounded-lg border border-violet-500 p-3 space-y-3">
-    <h3 class="font-semibold">Precision Edit V2 · local / free</h3>
+    <h3 class="font-semibold">Precision Edit V3 · local / free</h3>
     <p class="text-xs text-gray-500">Restore original pixels outside the painted edit region. No API calls. The AI result and history stay unchanged. Requires opaque images and matching framing; the preview may show seams if the AI moved the subject.</p>
+    <div class="flex gap-2">
+      <button type="button" :disabled="busy||refining" class="flex-1 rounded border border-violet-500 p-2 text-xs" @click="refining=true">Refine mask · free</button>
+      <button v-if="props.mask" type="button" :disabled="busy||refining" class="flex-1 rounded border p-2 text-xs" @click="resetMask">Restore initial mask</button>
+    </div>
+    <RegionMaskRefine v-if="refining" :source="source" :edited="edited" :mask="currentMask" :protection="protection" @apply="acceptMask" @close="refining=false"/>
+    <p v-if="!currentMask" class="text-xs">Paint and accept a mask before composing.</p>
     <label class="block text-sm">Inward feather: {{feather}} source pixels
       <input v-model.number="feather" type="range" min="0" max="64" step="1" :disabled="busy" class="block w-full accent-violet-600"/>
     </label>
     <p class="text-xs text-gray-500">0 = original mask. Higher values soften only inside the edit region and may weaken small edits. No expansion into protected pixels.</p>
-    <button type="button" class="w-full rounded bg-violet-600 p-2 text-white disabled:opacity-40" :disabled="busy" @click="apply">{{busy?'Compositing and measuring locally…':url?'Recompute preview · free':'Create Pixel Lock preview · free'}}</button>
+    <button type="button" class="w-full rounded bg-violet-600 p-2 text-white disabled:opacity-40" :disabled="busy||refining||!currentMask" @click="apply">{{busy?'Compositing and measuring locally…':url?'Recompute preview · free':'Create Pixel Lock preview · free'}}</button>
     <p v-if="error" role="alert" class="text-sm text-red-500">{{error}}</p>
     <template v-if="url && stats">
       <img :src="url" alt="Pixel Lock composite" class="w-full rounded"/>
