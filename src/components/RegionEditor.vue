@@ -19,6 +19,7 @@ const overlay = ref<HTMLCanvasElement | null>(null)
 const tool = ref<Stroke['tool']>('brush')
 const size = ref(35)
 const instruction = ref('')
+const expandPrompt = ref(false)
 const preparing = ref(false)
 // The marked image is a visual guide, not a pixel-exact mask. Preserve the exact base separately.
 const compactAnnotation = ref(true)
@@ -349,7 +350,7 @@ onBeforeUnmount(() => { disposed = true; cancelRedraw(); document.removeEventLis
                 <p v-if="loadingAssets" class="text-xs text-gray-400">Loading library…</p>
                 <p v-else-if="!filteredAssets.length && !assetError" class="text-xs text-gray-400">No matching assets.</p>
                 <div v-else class="grid max-h-52 grid-cols-2 gap-2 overflow-y-auto sm:grid-cols-3">
-                  <button v-for="asset in filteredAssets" :key="asset.id" type="button" class="min-w-0 rounded border border-gray-700 bg-gray-800 p-2 text-left disabled:opacity-40" :disabled="readingFiles || asset.size > 4000000" @click="addAsset(asset.id)">
+                  <button v-for="asset in filteredAssets" :key="asset.id" type="button" class="min-w-0 rounded border border-gray-700 bg-gray-800 p-2 text-left disabled:opacity-40" :disabled="readingFiles || asset.size > 32000000" @click="addAsset(asset.id)">
                     <img :src="asset.thumbnail" :alt="asset.name" loading="lazy" class="h-16 w-full object-contain" />
                     <span class="mt-1 block truncate text-xs">{{ asset.name }}</span>
                     <span class="block truncate text-[10px] text-gray-400">{{ asset.size > 32000000 ? 'Exceeds 32 MB local limit' : asset.category }}</span>
@@ -362,7 +363,8 @@ onBeforeUnmount(() => { disposed = true; cancelRedraw(); document.removeEventLis
             </div>
           </div>
         </div>
-        <textarea v-model="instruction" :disabled="preparing" rows="3" placeholder="Describe the change to the marked area..." class="w-full rounded-lg border border-gray-600 bg-gray-800 p-3 text-sm" />
+        <div class="shrink-0 space-y-2"><div class="flex items-center justify-between gap-2"><label for="region-prompt" class="font-medium text-sm">Edit prompt</label><button type="button" :disabled="preparing" class="rounded border px-3 py-2 text-xs" @click="expandPrompt=true">Expand prompt</button></div><textarea id="region-prompt" v-model="instruction" :disabled="preparing" rows="5" placeholder="Describe the change to the marked area..." class="block min-h-32 w-full resize-y rounded-lg border border-gray-600 bg-gray-800 p-3 text-base" /></div>
+        <div v-if="expandPrompt" class="fixed inset-0 z-[150] flex flex-col gap-2 bg-gray-950 p-3 text-white" style="height:100dvh" role="dialog" aria-label="Expanded edit prompt" @keydown.esc.stop="expandPrompt=false"><div class="flex items-center justify-between"><h3 class="font-semibold">Edit prompt</h3><button type="button" class="rounded bg-violet-600 px-4 py-2" @click="expandPrompt=false">Done</button></div><textarea v-model="instruction" aria-label="Expanded prompt" class="min-h-0 flex-1 w-full resize-none rounded border bg-gray-900 p-3 text-base" /><span class="text-xs text-gray-400">{{instruction.length}} characters · same prompt, no request sent</span></div>
         <p v-if="error" role="alert" class="text-sm text-red-300">{{ error }}</p>
         <label class="flex items-start gap-2 text-xs text-gray-300"><input v-model="compactAnnotation" type="checkbox" :disabled="preparing" class="mt-0.5 accent-violet-600" /> Compact marked guide (JPEG 95%, same editor resolution; white background if transparent). Uncheck for PNG. Original target is unchanged; technical references use the selected request quality.</label>
         <p class="text-xs text-gray-400">Annotated Edit sends {{ references.length + 2 }} images: original (Image 1), marked guide (Image 2), then technical references. Original + technical refs: {{ ((referenceBytes(source.base64)+references.reduce((sum,item)=>sum+referenceBytes(item.base64),0))/1000000).toFixed(2) }} MB original inputs, before optimization, guide and Base64 overhead.</p>
