@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
+import { computed, ref, shallowRef, onMounted, onBeforeUnmount } from 'vue'
 import type { InputImage } from '../types'
 import ReferenceUrlImport from './ReferenceUrlImport.vue'
 
 import type { AssetInfo } from '../assetLibrary'
 import ReferenceThumbnail from './ReferenceThumbnail.vue'
+import RegionMaskRefine from './RegionMaskRefine.vue'
 import { allowFeedbackPaint, referenceBytes, prepareReferenceFile, optimizeReferenceForRequest, type RegionReferenceQuality } from '../referenceUpload'
 
 const props = defineProps<{ source: { base64: string; mimeType: string } }>()
@@ -118,12 +119,16 @@ async function addReferenceFiles(e: Event) {
   finally { readingFiles.value = false }
 }
 const ready = ref(false)
+const studioOpen=ref(false),studioMask=ref(''),studioProtection=ref(''),studioBusy=ref(false)
+const studioImage=shallowRef<HTMLImageElement|null>(null)
+async function openStudio(){if(!ready.value||preparing.value||active.value||studioBusy.value||!overlay.value)return;studioBusy.value=true;try{redraw();studioMask.value=(await encodeCanvas(overlay.value,'image/png')).base64;if(!disposed)studioOpen.value=true}catch(e){error.value=String(e)}finally{studioBusy.value=false}}
+async function acceptStudio(mask:string,protection:string){studioBusy.value=true;try{const img=await new Promise<HTMLImageElement>((resolve,reject)=>{const i=new Image();i.onload=()=>resolve(i);i.onerror=()=>reject(new Error('Unable to decode studio mask'));i.src='data:image/png;base64,'+mask});if(disposed)return;studioImage.value=img;studioProtection.value=protection;strokes.value=[];undone.value=[];studioOpen.value=false;redraw()}catch(e){error.value=String(e)}finally{studioBusy.value=false}}
 const strokes = ref<Stroke[]>([])
 const undone = ref<Stroke[]>([])
 const active = ref<Stroke | null>(null)
 let pointerId: number | null = null
 const sourceUrl = computed(() => 'data:' + props.source.mimeType + ';base64,' + props.source.base64)
-const canApply = computed(() => ready.value && !preparing.value && !readingFiles.value && !urlBusy.value && !active.value && strokes.value.some(s => s.tool !== 'eraser') && !!instruction.value.trim())
+const canApply = computed(() => ready.value && !preparing.value && !readingFiles.value && !urlBusy.value && !active.value && !studioOpen.value && !studioBusy.value && (!!studioImage.value || strokes.value.some(s => s.tool !== 'eraser')) && !!instruction.value.trim())
 
 function initialize() {
   if (!image.value || !overlay.value || !image.value.naturalWidth) return
@@ -160,6 +165,7 @@ function redraw() {
   const ctx = c?.getContext('2d')
   if (!c || !ctx) return
   ctx.clearRect(0,0,c.width,c.height)
+  if(studioImage.value)ctx.drawImage(studioImage.value,0,0,c.width,c.height)
   for (const s of strokes.value) renderStroke(ctx,s)
   if (active.value) renderStroke(ctx,active.value)
 }
@@ -169,7 +175,7 @@ function point(e: PointerEvent): Point {
   return { x: Math.max(0, Math.min(c.width,(e.clientX-r.left)*c.width/r.width)), y: Math.max(0, Math.min(c.height,(e.clientY-r.top)*c.height/r.height)) }
 }
 function start(e: PointerEvent) {
-  if (!ready.value || preparing.value || active.value || (e.pointerType === 'mouse' && e.button !== 0)) return
+  if (!ready.value || preparing.value || studioOpen.value || studioBusy.value || studioImage.value || active.value || (e.pointerType === 'mouse' && e.button !== 0)) return
   const c = overlay.value!
   pointerId = e.pointerId
   c.setPointerCapture(e.pointerId)
@@ -200,7 +206,7 @@ function cancelStroke(e: PointerEvent) {
 }
 function undo() { if (preparing.value) return; const s = strokes.value.pop(); if (s) undone.value.push(s); redraw() }
 function redo() { if (preparing.value) return; const s = undone.value.pop(); if (s) strokes.value.push(s); redraw() }
-function clear() { if (preparing.value) return; strokes.value = []; undone.value = []; redraw() }
+function clear() { if (preparing.value||studioBusy.value||studioOpen.value) return; studioImage.value=null;studioProtection.value='';strokes.value = []; undone.value = []; redraw() }
 const error = ref('')
 function encodeCanvas(canvas: HTMLCanvasElement, mimeType: string): Promise<{ base64: string; mimeType: string }> {
   return new Promise((resolve, reject) => {
@@ -298,8 +304,11 @@ onBeforeUnmount(() => { disposed = true; cancelRedraw(); document.removeEventLis
         </header>
         <p class="text-sm text-gray-300">1. Mark the target area. 2. Add optional technical references. 3. Write the instruction and choose a paid edit. AI may also change unmarked areas.</p>
         <p class="text-xs text-gray-400">Edit target: {{ image?.naturalWidth || '…' }} × {{ image?.naturalHeight || '…' }} px · {{ (referenceBytes(source.base64)/1000000).toFixed(2) }} MB. The original is kept separately.</p>
+        <button type="button" class="w-full rounded bg-violet-600 p-3 font-medium" :disabled="!ready||preparing||studioBusy||!!active" @click="openStudio">Open Mask Studio · free</button>
+        <p v-if="studioImage" class="text-xs text-gray-400">Studio mask active. Reopen Mask Studio to refine while retaining explicit protection, or Clear to start over.</p>
+        <div v-if="studioOpen" class="fixed inset-0 z-[140] overflow-y-auto bg-gray-950 p-3"><div class="mx-auto max-w-2xl"><RegionMaskRefine :source="source" :edited="source" :mask="studioMask" :protection="studioProtection" @apply="acceptStudio" @close="studioOpen=false"/></div></div>
         <div class="flex flex-wrap items-center gap-2 text-sm">
-          <button v-for="name in (['brush','rectangle','eraser'] as const)" :key="name" type="button" :disabled="!!active" class="rounded px-3 py-2 capitalize" :class="tool === name ? 'bg-violet-600' : 'bg-gray-700'" @click="tool = name">{{ name }}</button>
+          <button v-for="name in (['brush','rectangle','eraser'] as const)" :key="name" type="button" :disabled="!!active||!!studioImage" class="rounded px-3 py-2 capitalize" :class="tool === name ? 'bg-violet-600' : 'bg-gray-700'" @click="tool = name">{{ name }}</button>
           <label class="flex items-center gap-2">Size <input v-model.number="size" type="range" min="5" max="90" class="w-24" /></label>
           <button type="button" :disabled="!strokes.length || !!active" class="rounded bg-gray-700 px-3 py-2 disabled:opacity-40" @click="undo">Undo</button>
           <button type="button" :disabled="!undone.length || !!active" class="rounded bg-gray-700 px-3 py-2 disabled:opacity-40" @click="redo">Redo</button>
