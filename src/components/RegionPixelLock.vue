@@ -5,10 +5,10 @@ import { allowFeedbackPaint } from '../referenceUpload'
 import type { Fidelity } from '../imageFidelity'
 import RegionMaskRefine from './RegionMaskRefine.vue'
 type LocalImage = {base64:string;mimeType:string}
-const props=defineProps<{source:LocalImage;edited:LocalImage;mask:string}>()
-const currentMask=ref(props.mask), protection=ref(''), refining=ref(!props.mask)
+const props=defineProps<{source:LocalImage;edited:LocalImage;mask:string;initialProtection?:string}>()
+const currentMask=ref(props.mask), protection=ref(props.initialProtection??''), refining=ref(!props.mask)
 function acceptMask(mask:string,protect:string){currentMask.value=mask;protection.value=protect;refining.value=false;release();report.value='';error.value=''}
-function resetMask(){currentMask.value=props.mask;protection.value='';release();report.value='';error.value='';refining.value=!props.mask}
+function resetMask(){currentMask.value=props.mask;protection.value=props.initialProtection??'';release();report.value='';error.value='';refining.value=!props.mask}
 const busy=ref(false), error=ref(''), url=ref(''), report=ref('')
 const feather=ref(0), appliedFeather=ref(0)
 const stats=shallowRef<Pick<Awaited<ReturnType<typeof compositePixelLock>>,'before'|'after'>|null>(null)
