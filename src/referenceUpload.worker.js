@@ -77,7 +77,7 @@ self.onmessage = async ({ data }) => {
         }
         const format = opaque ? 'image/jpeg' : 'image/png'
         // Keep small JPEGs or transparent PNGs untouched when no resize is needed.
-        if (scale < 1 || original.type !== format) {
+        if (scale < 1 || original.type !== format || (optimizeMax === 4096 && opaque && original.size > 4_000_000)) {
           const encoded = await candidate.convertToBlob({ type: format, quality: 0.95 })
           if (encoded.type === format && encoded.size < original.size) {
             payload = encoded; width = w; height = h; display = candidate
