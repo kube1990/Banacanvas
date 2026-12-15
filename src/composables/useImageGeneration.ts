@@ -10,6 +10,7 @@ import { useI18n } from './useI18n'
 import { backfillHistoryDownloadNames, getHistoryImageIdentity, getImageDownloadName } from '../imageDownload'
 import type { BatchResultItem, GenerationConfig, HistoryEntry, ImageIdentity, InputImage, Provider, ToastType, UsageInfo, GenerationResult, GenerationDiagnosticReport, GenerationReferenceDiagnostic } from '../types'
 import { getReferenceDiagnostic, referenceBytes } from '../referenceUpload'
+import { timeUiPhase } from '../uiProfiling'
 
 export interface GenerationRequest {
   prompt: string
@@ -384,8 +385,9 @@ export function useImageGeneration({ toast, notify }: ImageGenerationOptions) {
     activeKey = key
     try {
       const fingerprint = await fingerprintKey(key)
+      const jobs = (await timeUiPhase('background.listSavedJobs', listBackgroundJobs)).filter(job => job.keyFingerprint === fingerprint)
+      if (!jobs.length) return
       await historyStore.init()
-      const jobs = (await listBackgroundJobs()).filter(job => job.keyFingerprint === fingerprint)
       for (const job of jobs) {
         if (controller.signal.aborted) break
         if (job.outputCount && outputIds(job.id, job.outputCount).every(id => historyStore.entries.some(entry => entry.id === id))) {

@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { shallowRef } from 'vue'
+import { timeUiPhase, recordUiPhase } from '../uiProfiling'
 import { getHistoryInputImages } from '../historyImages'
 import { backfillHistoryDownloadNames } from '../imageDownload'
 import type { HistoryEntry, ImageIdentity, InputImage, GenerationDiagnosticReport } from '../types'
@@ -116,20 +117,25 @@ export const useHistoryStore = defineStore('history', () => {
     initPromise = (async () => {
       let opened: IDBDatabase | null = null
       try {
-        opened = await openDB()
-        await migrateFromLocalStorage(opened)
-        const saved = await idbGetAll(opened)
+        const database = await timeUiPhase('history.openDB', openDB)
+        opened = database
+        await timeUiPhase('history.migrateLegacy', () => migrateFromLocalStorage(database))
+        const saved = await timeUiPhase('history.readAll', () => idbGetAll(database))
+        const backfillStart = performance.now()
         const restored = backfillHistoryDownloadNames(saved)
+        recordUiPhase('history.backfillNames', backfillStart)
         const updated = restored.filter((entry, index) => entry !== saved[index])
         if (updated.length) {
           try {
-            await idbWrite(opened, (store) => { for (const entry of updated) store.put(entry) })
+            await timeUiPhase('history.backfillWrite', () => idbWrite(database, (store) => { for (const entry of updated) store.put(entry) }))
           } catch { /* Optional naming migration must not prevent reading existing images. */ }
         }
         db = opened
         // Older records and ordinary imports do not require the diagnostics database.
-        const reports = await readHistoryDiagnostics().catch(() => new Map<string, GenerationDiagnosticReport>())
+        const reports = await timeUiPhase('history.readDiagnostics', readHistoryDiagnostics).catch(() => new Map<string, GenerationDiagnosticReport>())
+        const publishStart = performance.now()
         entries.value = restored.map(entry => reports.has(entry.id) ? { ...entry, diagnostics: reports.get(entry.id) } : entry)
+        recordUiPhase('history.publishEntries', publishStart)
         ready.value = true
         return opened
       } catch (e: unknown) {
@@ -145,15 +151,15 @@ export const useHistoryStore = defineStore('history', () => {
   }
 
   async function addEntry(entry: Omit<HistoryEntry, keyof ImageIdentity> & Partial<ImageIdentity>) {
-    const database = await init()
+    const database = await timeUiPhase('history.ensureReadyForSave', init)
     // Preserve the generated output byte-for-byte. Older history records may
     // already contain a transcoded WebP; do not attempt to recreate lost originals.
     // Keep PNG and JPEG reference bytes for Nano Banana 3, preserving alpha and avoiding repeat lossy encoding.
     // Other models and formats retain existing storage compression.
-    const inputs = await Promise.all(getHistoryInputImages(entry).map((image) =>
+    const inputs = await timeUiPhase('history.prepareReferences', () => Promise.all(getHistoryInputImages(entry).map((image) =>
       entry.config.provider === 'gemini' && entry.config.model === 'gemini-nano-banana-3' && (image.mimeType === 'image/png' || image.mimeType === 'image/jpeg')
         ? { base64: image.base64, mimeType: image.mimeType }
-        : toWebP(image.base64, image.mimeType)))
+        : toWebP(image.base64, image.mimeType))))
     const { inputImageBase64: _ib, inputImageMimeType: _im, ...rest } = entry
 
     const newEntry: HistoryEntry = {
@@ -165,8 +171,10 @@ export const useHistoryStore = defineStore('history', () => {
       inputImages: inputs,
     }
 
-    await idbWrite(database, (store) => store.put(newEntry))
+    await timeUiPhase('history.writeEntry', () => idbWrite(database, (store) => store.put(newEntry)))
+    const publishStart = performance.now()
     entries.value = [newEntry, ...entries.value.filter(entry => entry.id !== newEntry.id)]
+    recordUiPhase('history.publishNewEntry', publishStart)
 
     return newEntry
   }
@@ -175,7 +183,7 @@ export const useHistoryStore = defineStore('history', () => {
     if (!entries.value.some(entry => entry.id === id)) return
     // Update the visible report immediately. Persist only the small final report.
     entries.value = entries.value.map(entry => entry.id === id ? { ...entry, diagnostics: report } : entry)
-    await putHistoryDiagnostics(id, report)
+    await timeUiPhase('history.writeDiagnostics', () => putHistoryDiagnostics(id, report))
   }
 
   async function removeEntries(ids: readonly string[]) {

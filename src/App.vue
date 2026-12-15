@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick, defineAsyncComponent } from 'vue'
+import { ref, shallowRef, computed, onMounted, onBeforeUnmount, watch, nextTick, defineAsyncComponent } from 'vue'
 import { useApiKeyStore } from './stores/apiKey'
 import { useHistoryStore } from './stores/history'
 import { useTheme } from './composables/useTheme'
 import { useI18n } from './composables/useI18n'
 import { useGenerationParams } from './composables/useGenerationParams'
-import { useImageGeneration } from './composables/useImageGeneration'
+import { useImageGeneration, type GenerationRequest } from './composables/useImageGeneration'
+import { snapshotIndependentRequest, repeatRequestFromHistory } from './regeneration'
+import { getUiPhaseSamples, recordUiPhase } from './uiProfiling'
 import { useGenerationShortcut } from './composables/useGenerationShortcut'
 import { useEndNotification } from './composables/useEndNotification'
 import { useResizableSidebar } from './composables/useResizableSidebar'
@@ -104,6 +106,28 @@ function applyAspectRatioSuggestion() {
 
 // Generation state
 const prompt = ref('')
+// Last independent submitted request; keep exact prepared references and settings.
+const lastGenerationRequest = shallowRef<GenerationRequest | null>(null)
+const repeatSummary = computed(() => {
+  const last = lastGenerationRequest.value
+  if (!last) return ''
+  const c = last.config
+  return [c.provider, c.model, c.imageSize, c.aspectRatio, c.thinkingLevel, last.inputImages.length + ' REF', (c.batchSize ?? 1) + ' request(s)'].filter(Boolean).join(' · ')
+})
+async function submitIndependent(request: GenerationRequest) {
+  lastGenerationRequest.value = snapshotIndependentRequest(request)
+  await generate(request)
+}
+async function handleRegenerate() {
+  const last = lastGenerationRequest.value
+  if (!last || nativeBusy.value) return
+  const request = snapshotIndependentRequest(last)
+  if (!request) return
+  if (!apiKeyStore.hasKeyFor(request.config.provider)) { showApiKeyDialog.value = true; return }
+  if (backgroundStatus.value.includes('outcome unknown') && !window.confirm('The previous submission may have been billed. Submit a new paid generation anyway?')) return
+  regionBefore.value = null
+  await submitIndependent(request)
+}
 // Mount only the visible controls: CSS-hidden panels still run Vue effects.
 const layoutMedia = typeof window !== 'undefined' ? window.matchMedia('(min-width: 768px)') : null
 const desktopLayout = ref(layoutMedia?.matches ?? true)
@@ -225,7 +249,12 @@ async function previewRequestCopies() {
 const uiPerformanceSamples: Record<string, unknown>[] = []
 const uiPerformanceObservers: PerformanceObserver[] = []
 const uiPerformanceTypes: string[] = []
-const uiPerformanceSnapshot = ref<Record<string, unknown> | null>(null)
+const uiPerformanceSnapshot = shallowRef<Record<string, unknown> | null>(null)
+const diagnosticsOpen = ref(false)
+function toggleDiagnostics(event: Event) {
+  diagnosticsOpen.value = (event.currentTarget as HTMLDetailsElement).open
+  if (diagnosticsOpen.value) snapshotUiPerformance()
+}
 function observeUiPerformance() {
   if (typeof PerformanceObserver === 'undefined') return
   for (const type of ['longtask', 'long-animation-frame', 'event']) {
@@ -251,7 +280,7 @@ function observeUiPerformance() {
               forcedLayoutMs: script.forcedStyleAndLayoutDuration,
             })),
           })
-          if (uiPerformanceSamples.length > 40) uiPerformanceSamples.shift()
+          if (uiPerformanceSamples.length > 120) uiPerformanceSamples.shift()
         }
       })
       const options: PerformanceObserverInit & { durationThreshold?: number } = { type, buffered: true }
@@ -264,9 +293,11 @@ function observeUiPerformance() {
 }
 function snapshotUiPerformance() {
   uiPerformanceSnapshot.value = { supportedTypes: [...uiPerformanceTypes], timeOrigin: performance.timeOrigin,
-    capturedAtEpochMs: Date.now(), recentEntries: [...uiPerformanceSamples] }
+    capturedAtEpochMs: Date.now(), recentEntries: [...uiPerformanceSamples],
+    localPhases: getUiPhaseSamples(), history: { ready: historyStore.ready, loadedEntries: historyStore.entries.length },
+    note: 'Local phase durations are elapsed times, not proof of main-thread blocking. Compare startMs with event and long-frame timings.' }
 }
-const diagnosticsText = computed(() => JSON.stringify({ version: 'performance-reference-v3', requestReferenceQuality: requestReferenceQuality.value, preparedReferenceSummary: preparedReferenceSummary.value, currentReferences: referenceDiagnostics.value, currentReferenceTotalBytes: referenceTotalBytes.value, latestBackgroundGeneration: generationTiming.value, lastRegionEditInputs: lastEditInputs.value, uiPerformance: uiPerformanceSnapshot.value, note: 'XHR upload milestones are browser-reported, not server-acknowledged. Upload time can include connection setup/preflight; time after upload until response headers includes network and server processing, not pure inference. Missing events are not estimated. Retrieval includes polling and suspension. Current references may differ from the last generation.' }, null, 2))
+const diagnosticsText = computed(() => JSON.stringify({ version: 'performance-reference-v4', requestReferenceQuality: requestReferenceQuality.value, preparedReferenceSummary: preparedReferenceSummary.value, currentReferences: referenceDiagnostics.value, currentReferenceTotalBytes: referenceTotalBytes.value, latestBackgroundGeneration: generationTiming.value, lastRegionEditInputs: lastEditInputs.value, uiPerformance: uiPerformanceSnapshot.value, note: 'XHR upload milestones are browser-reported, not server-acknowledged. Upload time can include connection setup/preflight; time after upload until response headers includes network and server processing, not pure inference. Missing events are not estimated. Retrieval includes polling and suspension. Current references may differ from the last generation.' }, null, 2))
 const generationClockNow = ref(Date.now())
 const generationClockActive = computed(() => typeof generationTiming.value.startedAtEpochMs === 'number' && generationTiming.value.attemptEndedAtEpochMs === undefined)
 watch(generationClockActive, (active, _previous, onCleanup) => {
@@ -342,7 +373,7 @@ function queueReferenceFiles(files: File[]) {
   }).finally(() => { importingCount.value-- })
 }
 useGenerationShortcut(
-  () => prompt.value.trim().length > 0 && !loading.value && !referenceImagesBusy.value && !showModelCatalog.value && !regionSource.value && !showLocalLayers.value && !extractSource.value && !referenceToolsSource.value && !desktopGenerationPanel.value?.showReferenceManager && !mobileGenerationPanel.value?.showReferenceManager,
+  () => prompt.value.trim().length > 0 && !loading.value && !referenceImagesBusy.value && !showModelCatalog.value && !regionSource.value && !showLocalLayers.value && !extractSource.value && !referenceToolsSource.value && !desktopGenerationPanel.value?.showReferenceManager && !mobileGenerationPanel.value?.showReferenceManager && !desktopGenerationPanel.value?.showModifyDialog && !mobileGenerationPanel.value?.showModifyDialog,
   handleGenerate,
 )
 const desktopGenerationPanel = ref<InstanceType<typeof GenerationPanel>>()
@@ -395,6 +426,7 @@ const hasWorkspaceContent = computed(() => Boolean(
 
 function clearWorkspace() {
   if (loading.value) return
+  const started = performance.now()
   cancelReferenceImports()
   regionBefore.value = null
   lastEditInputs.value = null
@@ -402,6 +434,8 @@ function clearWorkspace() {
   inputImages.value = []
   showAspectRatioDialog.value = false
   clearResult()
+  recordUiPhase('workspace.clear.sync', started)
+  void nextTick(() => recordUiPhase('workspace.clear.vueFlush', started))
 }
 
 function addResultToReferences(base64: string, mimeType: string) {
@@ -488,7 +522,13 @@ function handleCatalogSelect(model: ModelOption) {
 const showHistory = ref(false)
 // Mount the (lazy-loaded) history panel only once it is first opened.
 const historyMounted = ref(false)
-watch(showHistory, (open) => { if (open) historyMounted.value = true })
+watch(showHistory, (open) => {
+  if (!open) return
+  historyMounted.value = true
+  void historyStore.init().catch((e: unknown) => {
+    showToast(t('historyLoadFailed', { error: e instanceof Error ? e.message : String(e) }), 'error')
+  })
+})
 const historyFullPage = ref(false)
 const historyToggle = ref<HTMLButtonElement | null>(null)
 const historyContainer = ref<HTMLElement | null>(null)
@@ -538,9 +578,7 @@ onMounted(() => {
   window.addEventListener('focus', checkBackgroundOnReturn)
   checkBackgroundOnReturn()
   document.addEventListener('paste', handlePaste)
-  void historyStore.init().catch((e: unknown) => {
-    showToast(t('historyLoadFailed', { error: e instanceof Error ? e.message : String(e) }), 'error')
-  })
+  // History is loaded on demand (or when saving/recovering a real job).
   // Show API key dialog if no key set for any provider
   if (!apiKeyStore.hasGeminiKey && !apiKeyStore.hasOpenRouterKey && !apiKeyStore.hasVercelKey) {
     showApiKeyDialog.value = true
@@ -575,7 +613,7 @@ async function handleGenerate() {
   catch { showToast('Reference optimization failed. Choose Original or try again. No API request sent.', 'error'); return }
   finally { nativePreparing.value = false }
   regionBefore.value = null
-  await generate({
+  await submitIndependent({
     prompt: instruction,
     config: requestConfig,
     inputImages: prepared,
@@ -595,10 +633,10 @@ const nativeSource = computed<InputImage | undefined>(() => {
 const nativePreparing = ref(false)
 const nativeBusy = computed(() => nativePreparing.value || loading.value || referenceImagesBusy.value || !!regionSource.value || !!extractSource.value || showLocalLayers.value || !!referenceToolsSource.value)
 type NativeAction = 'start' | 'continue' | 'png' | 'extract' | 'decompose' | 'upscale' | 'segment' | 'depth' | 'normals'
-async function runNative(action: NativeAction) {
+async function runNative(action: NativeAction, modificationInstruction?: string) {
   if (!canRegionEdit.value || nativeBusy.value) return
   if (!apiKeyStore.hasGeminiKey) { showApiKeyDialog.value = true; return }
-  const instruction = prompt.value.trim()
+  const instruction = action === 'continue' ? (modificationInstruction ?? '').trim() : prompt.value.trim()
   const source = nativeSource.value
   const basic: GenerationConfig = { ...withoutNativeStudio(config.value), provider: 'gemini', model: GEMINI_NANO_BANANA_3_MODEL,
     batchSize: 1, nativePng: true }
@@ -653,8 +691,10 @@ async function runNative(action: NativeAction) {
     finally { nativePreparing.value = false }
   }
   regionBefore.value = null
-  await generate({ prompt: requestPrompt, config: requestConfig, inputImages: inputs,
-    referenceDiagnostics: describeRequestCopies(inputs) })
+  const request = { prompt: requestPrompt, config: requestConfig, inputImages: inputs,
+    referenceDiagnostics: describeRequestCopies(inputs) }
+  if (action === 'start' || action === 'png') await submitIndependent(request)
+  else await generate(request)
   // Never submit or retry a paid request automatically.
   // Keep the submitted instruction available for an explicit new generation or edit.
 }
@@ -672,6 +712,7 @@ function handleHistorySelectBatch(entries: HistoryEntry[]) {
   const [first] = entries
   prompt.value = first.prompt
   const fallback = applyHistoryConfig(first)
+  lastGenerationRequest.value = fallback ? null : repeatRequestFromHistory(first)
   if (fallback) {
     showToast(t('modelUnavailableFallback')
       .replace('{model}', fallback.unavailableModel)
@@ -806,8 +847,11 @@ function handleHistorySelect(entry: HistoryEntry) {
           :request-preparing="nativePreparing"
           :native-session-mode="canRegionEdit && (config.batchSize ?? 1) === 1"
           :session-anchor-available="Boolean(resultInteractionId)"
+          :repeat-available="Boolean(lastGenerationRequest)"
+          :repeat-summary="repeatSummary"
           @preview-request="previewRequestCopies"
-          @continue-session="runNative('continue')"
+          @continue-session="(instruction) => runNative('continue', instruction)"
+          @regenerate="handleRegenerate"
           :reference-total-bytes="referenceTotalBytes"
           @import-files="queueReferenceFiles"
           @cancel-imports="cancelReferenceImports"
@@ -847,8 +891,11 @@ function handleHistorySelect(entry: HistoryEntry) {
           :request-preparing="nativePreparing"
           :native-session-mode="canRegionEdit && (config.batchSize ?? 1) === 1"
           :session-anchor-available="Boolean(resultInteractionId)"
+          :repeat-available="Boolean(lastGenerationRequest)"
+          :repeat-summary="repeatSummary"
           @preview-request="previewRequestCopies"
-          @continue-session="runNative('continue')"
+          @continue-session="(instruction) => runNative('continue', instruction)"
+          @regenerate="handleRegenerate"
           :reference-total-bytes="referenceTotalBytes"
           @import-files="queueReferenceFiles"
           @cancel-imports="cancelReferenceImports"
@@ -901,7 +948,7 @@ function handleHistorySelect(entry: HistoryEntry) {
           </div>
           <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">Elapsed includes time in the background and local saving; not pure model inference time.</p>
         </div>
-        <details @toggle="snapshotUiPerformance" v-if="inputImages.length || lastEditInputs || Object.keys(generationTiming).length" class="mb-3 rounded-lg border border-gray-200 dark:border-gray-700 p-3 text-xs">
+        <details @toggle="toggleDiagnostics" class="mb-3 rounded-lg border border-gray-200 dark:border-gray-700 p-3 text-xs">
           <summary class="cursor-pointer font-medium">Diagnostics · current REF {{ (referenceTotalBytes / 1000000).toFixed(2) }} MB</summary>
           <p v-if="lastEditInputs" class="mt-2 text-gray-500 dark:text-gray-400">Last region edit (not current REF): {{ lastEditInputs.kind }} · {{ lastEditInputs.images.length }} images · {{ (lastEditInputs.totalBytes / 1000000).toFixed(2) }} MB before Base64.</p>
           <div v-if="lastEditInputs" class="mt-1 space-y-1">
@@ -909,10 +956,10 @@ function handleHistorySelect(entry: HistoryEntry) {
           </div>
           <div class="mt-2 flex flex-wrap gap-2 items-center">
             <button type="button" class="rounded-md border border-gray-300 dark:border-gray-600 px-3 py-2" @click="copyDiagnostics">{{ diagnosticsCopied ? 'Copied' : 'Copy Diagnostics' }}</button>
-            <span class="text-gray-500 dark:text-gray-400">Includes recent local UI long tasks, when supported.</span>
+            <span class="text-gray-500 dark:text-gray-400">Includes recent UI events, long frames and local history stages. No images or prompt text.</span>
             <span v-if="generationTiming.readyToMinimizeMs !== undefined">Ready to minimize: {{ (Number(generationTiming.readyToMinimizeMs) / 1000).toFixed(2) }} s</span>
           </div>
-          <pre class="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all select-all">{{ diagnosticsText }}</pre>
+          <pre v-if="diagnosticsOpen" class="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all select-all">{{ diagnosticsText }}</pre>
         </details>
         <div v-if="backgroundStatus" class="mb-3 rounded-lg border border-violet-300 bg-violet-50 p-3 text-xs text-violet-900 dark:border-violet-800 dark:bg-violet-950/40 dark:text-violet-200" role="status" aria-live="polite">
           {{ backgroundStatus }}
@@ -928,15 +975,12 @@ function handleHistorySelect(entry: HistoryEntry) {
               </button>
             </div>
             <details v-if="canRegionEdit" class="mb-4 rounded-xl border border-violet-400 p-3 space-y-3">
-              <summary class="cursor-pointer font-semibold">Native Studio · Sessions &amp; Image Tools</summary>
+              <summary class="cursor-pointer font-semibold">Advanced Image Tools</summary>
               <p class="text-xs text-gray-500 dark:text-gray-400">Direct Gemini v1beta only. Each action creates one recoverable background request on Google. Prompts and images are stored by Google. Multiple outputs can be billed separately. No automatic creation retry or fallback. Wait for the saved-task notice before minimizing. Native task support is account-dependent.</p>
-              <p class="text-xs">New generation and Continue last session are now also beside the main Prompt. Use that Prompt for Generate PNG and Extract RGBA. Continue sends only the new text and selected session ID. Prompt stays after a successful turn. Start creates a new session using the current prompt and references; replace the text before continuing with a different edit. Earlier prompts remain in History.</p>
+              <p class="text-xs">Use New generation, Regenerate or Modify result beside the main Prompt. These advanced tools remain separate. Use the main Prompt for Generate PNG and Extract RGBA.</p>
               <div class="flex flex-wrap gap-2 text-xs">
-                <button type="button" :disabled="nativeBusy || !prompt.trim()" class="rounded-lg bg-violet-600 px-3 py-2 text-white disabled:opacity-40" @click="runNative('start')">Start session</button>
-                <button type="button" :disabled="nativeBusy || !resultInteractionId || !prompt.trim()" class="rounded-lg bg-violet-600 px-3 py-2 text-white disabled:opacity-40" @click="runNative('continue')">Continue session</button>
                 <button type="button" :disabled="nativeBusy || !prompt.trim()" class="rounded-lg border px-3 py-2 disabled:opacity-40" @click="runNative('png')">Generate PNG</button>
               </div>
-              <p role="status" class="text-xs">{{ resultInteractionId ? 'Session anchor available (may expire).' : 'No session anchor. Start a new session or select a stored session image from history.' }}</p>
               <label class="flex flex-wrap items-center gap-2 text-xs">Source for tools:
                 <select v-model="nativeSourceChoice" class="rounded border bg-transparent p-1">
                   <option value="result">Current single result</option>

@@ -107,12 +107,12 @@ const waterfallColumns = computed(() => {
   return cols
 })
 
-const historyGroups = computed<HistoryGroup[]>(() => groupHistoryEntries(historyStore.entries, groupBatches.value))
+const historyGroups = computed<HistoryGroup[]>(() => props.active ? groupHistoryEntries(historyStore.entries, groupBatches.value) : [])
 const pageSize = 20
 const page = ref(0)
 const pageCount = computed(() => Math.max(1, Math.ceil(historyGroups.value.length / pageSize)))
 const visibleGroups = computed(() => historyGroups.value.slice(page.value * pageSize, (page.value + 1) * pageSize))
-watch(pageCount, count => { page.value = Math.min(page.value, count - 1) })
+watch([pageCount, () => props.active], ([count, active]) => { if (active) page.value = Math.min(page.value, count - 1) })
 function changePage(next: number) {
   closeBatch()
   page.value = Math.max(0, Math.min(pageCount.value - 1, next))

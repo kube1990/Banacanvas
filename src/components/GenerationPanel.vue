@@ -42,7 +42,8 @@ const requestReferenceQuality = defineModel<ReferenceQuality>('requestReferenceQ
 
 const emit = defineEmits<{
   (e: 'generate'): void
-  (e: 'continueSession'): void
+  (e: 'continueSession', instruction: string): void
+  (e: 'regenerate'): void
   (e: 'previewRequest'): void
   (e: 'cancel'): void
   (e: 'clear'): void
@@ -65,6 +66,8 @@ const props = defineProps<{
   requestPreparing?: boolean
   nativeSessionMode?: boolean
   sessionAnchorAvailable?: boolean
+  repeatAvailable?: boolean
+  repeatSummary?: string
   preparedReferenceSummary?: { quality: ReferenceQuality; count: number; sourceBytes: number; sentBytes: number; prepareMs: number } | null
 }>()
 
@@ -77,6 +80,18 @@ function onProviderChange(provider: Provider) {
 const dragOver = ref(false)
 const fileInput = ref<HTMLInputElement>()
 const showFullscreenPrompt = ref(false)
+const showModifyDialog = ref(false)
+const modificationPrompt = ref('')
+function openModifyDialog() {
+  modificationPrompt.value = ''
+  showModifyDialog.value = true
+}
+function submitModification() {
+  const instruction = modificationPrompt.value.trim()
+  if (!instruction || props.loading || props.requestPreparing || props.referenceImagesBusy || !props.sessionAnchorAvailable || !props.nativeSessionMode) return
+  showModifyDialog.value = false
+  emit('continueSession', instruction)
+}
 const showReferenceManager = ref(false)
 const previewReferenceId = ref<string | null>(null)
 const previewReference = computed(() => inputImages.value.find(image => image.id === previewReferenceId.value))
@@ -103,7 +118,7 @@ const dragId = ref<string | null>(null)
 const dropId = ref<string | null>(null)
 let dragPointer: number | null = null
 
-const canGenerate = computed(() => prompt.value.trim().length > 0 && !props.referenceImagesBusy && !props.requestPreparing && !showReferenceManager.value)
+const canGenerate = computed(() => prompt.value.trim().length > 0 && !props.referenceImagesBusy && !props.requestPreparing && !showReferenceManager.value && !showModifyDialog.value)
 const maxImages = computed(() => getMaxInputImages(selectedModel.value.id))
 const canAddMore = computed(() => !props.requestPreparing && inputImages.value.length < maxImages.value)
 const canReadClipboard = computed(() => typeof navigator !== 'undefined' && typeof navigator.clipboard?.read === 'function')
@@ -167,7 +182,7 @@ function addClipboardFiles(files: FileList) {
   addFiles(files)
 }
 
-defineExpose({ addClipboardFiles, showReferenceManager })
+defineExpose({ addClipboardFiles, showReferenceManager, showModifyDialog })
 
 function removeImage(id: string) {
   if (props.loading || props.requestPreparing || props.referenceImagesBusy) return
@@ -477,9 +492,30 @@ function onGripCancel(event: PointerEvent) {
     <div v-if="nativeSessionMode" class="space-y-2 rounded-lg border border-gray-200 p-3 dark:border-gray-700">
       <p class="text-xs font-medium">Generation mode · {{ requestReferenceQuality }}</p>
       <p class="text-xs text-gray-500 dark:text-gray-400">{{ inputImages.length }} new reference(s) · {{ ((referenceTotalBytes ?? 0) / 1000000).toFixed(2) }} MB source{{ preparedReferenceSummary && preparedReferenceSummary.count === inputImages.length ? ' · ' + (preparedReferenceSummary.sentBytes / 1000000).toFixed(2) + ' MB prepared' : '' }}</p>
-      <button type="button" :disabled="!canGenerate || loading || !sessionAnchorAvailable" class="min-h-12 w-full rounded-lg border border-violet-500 px-3 py-2 text-sm font-medium text-violet-600 dark:text-violet-300 disabled:opacity-40" @click="emit('continueSession')">Continue last session · 0 new references</button>
-      <p role="status" class="text-xs" :class="sessionAnchorAvailable ? 'text-green-600 dark:text-green-400' : 'text-gray-500'">{{ sessionAnchorAvailable ? 'Session anchor available (may expire). Continue sends text only.' : 'No session anchor. Use New generation below.' }}</p>
     </div>
+    <!-- Explicit actions: a fresh request, a replay, or a separate edit instruction. -->
+    <div class="space-y-2">
+      <button type="button" :disabled="loading || requestPreparing || referenceImagesBusy || showReferenceManager || !repeatAvailable" class="min-h-11 w-full rounded-lg border border-gray-400 px-3 py-2 text-sm font-medium disabled:opacity-40" @click="emit('regenerate')">Regenerate</button>
+      <p v-if="repeatAvailable" class="text-xs text-gray-500 dark:text-gray-400">Repeat last independent request (paid), not current edits: {{ repeatSummary }}</p>
+      <template v-if="nativeSessionMode">
+        <button type="button" :disabled="loading || requestPreparing || referenceImagesBusy || showReferenceManager || !sessionAnchorAvailable" class="min-h-11 w-full rounded-lg border border-violet-500 px-3 py-2 text-sm font-medium text-violet-600 dark:text-violet-300 disabled:opacity-40" @click="openModifyDialog">Modify result</button>
+        <p class="text-xs text-gray-500 dark:text-gray-400">{{ sessionAnchorAvailable ? 'Use a separate edit instruction in the current session. No new references are sent.' : 'Generate or select a result with a session to modify it.' }}</p>
+      </template>
+    </div>
+    <Dialog :open="showModifyDialog" class="relative z-50" @close="showModifyDialog = false">
+      <div class="fixed inset-0 bg-black/60" aria-hidden="true" />
+      <div class="fixed inset-0 flex items-center justify-center p-4">
+        <DialogPanel class="w-full max-w-lg rounded-xl bg-white p-4 text-gray-900 dark:bg-gray-900 dark:text-gray-100 space-y-3">
+          <DialogTitle class="font-semibold">Modify result</DialogTitle>
+          <p class="text-sm">Describe only the change. Your main Prompt and original references stay unchanged. This sends a new paid text-only continuation; the session may expire.</p>
+          <textarea v-model="modificationPrompt" rows="4" placeholder="What should change?" class="w-full rounded border border-gray-400 bg-transparent p-3" />
+          <div class="flex justify-end gap-2">
+            <button type="button" class="rounded border px-3 py-2" @click="showModifyDialog = false">Cancel</button>
+            <button type="button" :disabled="!modificationPrompt.trim() || loading || requestPreparing || referenceImagesBusy || !sessionAnchorAvailable" class="rounded bg-violet-600 px-3 py-2 text-white disabled:opacity-40" @click="submitModification">Generate modification</button>
+          </div>
+        </DialogPanel>
+      </div>
+    </Dialog>
     <!-- Generate + Cancel buttons -->
     <div class="flex gap-2">
     <button
