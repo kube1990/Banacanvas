@@ -33,6 +33,11 @@ const pixelLock = ref(true)
 const preparedSize = ref('')
 async function readLocalReference(blob: Blob) {
   if (!['image/png','image/jpeg','image/webp'].includes(blob.type) || !blob.size || blob.size > 32_000_000) throw new Error('Choose a JPEG, PNG or WebP up to 32 MB (local import limit).')
+  const head=new Uint8Array(await blob.slice(0,12).arrayBuffer())
+  const jpeg=head[0]===255&&head[1]===216&&head[2]===255
+  const png=[137,80,78,71,13,10,26,10].every((v,i)=>head[i]===v)
+  const webp=String.fromCharCode(...head.slice(0,4))==='RIFF'&&String.fromCharCode(...head.slice(8,12))==='WEBP'
+  if (!(blob.type==='image/jpeg'&&jpeg||blob.type==='image/png'&&png||blob.type==='image/webp'&&webp)) throw new Error('Invalid image format. Check the actual PNG/JPEG/WebP file.')
   const file = blob instanceof File ? blob : new File([blob], 'asset', {type:blob.type})
   return prepareReferenceFile(file, false)
 }
@@ -207,10 +212,10 @@ function encodeCanvas(canvas: HTMLCanvasElement, mimeType: string): Promise<{ ba
     }, mimeType, mimeType === 'image/jpeg' ? 0.95 : undefined)
   })
 }
-async function apply(mode: 'annotated' | 'native') {
+async function apply(mode: 'annotated' | 'native', previewOnly = false) {
   if (!canApply.value || !image.value || !overlay.value) return
   if (mode === 'native' && references.value.length) { error.value = 'Native binary mask requires no additional references. Use annotated edit for those.'; return }
-  const lockRequested = pixelLock.value
+  const lockRequested = pixelLock.value && !previewOnly
   const promptSnapshot = instruction.value.trim()
   const compact = compactAnnotation.value
   const scratch: HTMLCanvasElement[] = []
@@ -227,7 +232,7 @@ async function apply(mode: 'annotated' | 'native') {
     let selected = false
     for (let i = 3; i < pixels.length; i += 4) { if (pixels[i] > 0) { selected = true; break } }
     if (!selected) throw new Error('Mark a region first.')
-    const lockMask = lockRequested ? (await encodeCanvas(mask, 'image/png')).base64 : undefined
+    let lockMask = lockRequested && mode === 'annotated' ? (await encodeCanvas(mask, 'image/png')).base64 : undefined
     const refSnapshot = await requestCopies()
     if (mode === 'native') {
       if (Math.min(mask.width, mask.height) < 512) throw new Error('Native mask requires both image dimensions to be at least 512 pixels. No request sent.')
@@ -251,7 +256,13 @@ async function apply(mode: 'annotated' | 'native') {
       binaryCtx.putImageData(binary,0,0)
       const base = await encodeCanvas(baseCanvas, 'image/png')
       const binaryMask = await encodeCanvas(maskCanvas, 'image/png')
+      if (lockRequested) {
+        for (let i=0;i<binary.data.length;i+=4) binary.data[i+3]=binary.data[i]!
+        binaryCtx.putImageData(binary,0,0)
+        lockMask=(await encodeCanvas(maskCanvas,'image/png')).base64
+      }
       checkInlineBudget([base.base64,binaryMask.base64],promptSnapshot)
+      if (previewOnly) return
       if (!disposed) emit('apply', { annotated: '', annotationMimeType: 'image/png', instruction: promptSnapshot, width: mask.width, height: mask.height, references: [], nativeMask: { base: base.base64, mask: binaryMask.base64 }, lockMask })
       return
     }
@@ -266,6 +277,7 @@ async function apply(mode: 'annotated' | 'native') {
     const width = image.value.naturalWidth, height = image.value.naturalHeight
     const annotated = await encodeCanvas(canvas, compact ? 'image/jpeg' : 'image/png')
     checkInlineBudget([props.source.base64,annotated.base64,...refSnapshot.map(r=>r.base64)],promptSnapshot)
+    if (previewOnly) return
     if (!disposed) emit('apply', { annotated: annotated.base64, annotationMimeType: annotated.mimeType, instruction: promptSnapshot, width, height, references: refSnapshot, lockMask })
   } catch (e) { if (!disposed) error.value = e instanceof Error ? e.message : String(e) }
   finally { for (const canvas of scratch) canvas.width = canvas.height = 0; preparing.value = false }
@@ -356,6 +368,8 @@ onBeforeUnmount(() => { disposed = true; cancelRedraw(); document.removeEventLis
         <p class="text-xs text-gray-400">Annotated Edit sends {{ references.length + 2 }} images: original (Image 1), marked guide (Image 2), then technical references. Original + technical refs: {{ ((referenceBytes(source.base64)+references.reduce((sum,item)=>sum+referenceBytes(item.base64),0))/1000000).toFixed(2) }} MB original inputs, before optimization, guide and Base64 overhead.</p>
         <p v-if="preparing" role="status" class="text-sm text-violet-200">Preparing edit locally… no request until encoding completes.</p>
         <label class="flex items-start gap-2 text-xs text-gray-300"><input v-model="pixelLock" type="checkbox" :disabled="preparing" /> Enable local Pixel Lock after successful edit (free PNG preview/export; opaque images, unchanged composition).</label>
+        <button type="button" :disabled="!canApply" class="rounded border border-gray-500 px-3 py-2 text-xs disabled:opacity-40" @click="apply('annotated', true)">Preview full annotated request size · free</button>
+        <p v-if="preparedSize" class="text-xs text-gray-300">{{ preparedSize }}</p>
         <button type="button" :disabled="!canApply" class="rounded-lg bg-violet-600 px-4 py-3 font-semibold disabled:opacity-40" @click="apply('annotated')">Apply Annotated Edit (1 paid request)</button>
         <button type="button" :disabled="!canApply || references.length > 0" class="rounded-lg border border-violet-400 px-4 py-3 font-semibold text-violet-200 disabled:opacity-40" @click="apply('native')">Native Hard Mask (experimental · 1 paid request)</button>
         <p class="text-xs text-gray-400">Native mask uses matching opaque PNGs at the editor resolution (each side 512–2048 px), no extra references. Transparency is flattened on white. API support and unchanged outside pixels are not guaranteed. No fallback request.</p>
