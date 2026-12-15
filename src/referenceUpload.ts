@@ -168,13 +168,14 @@ export function allowFeedbackPaint(): Promise<void> {
 }
 
 export type ReferenceQuality = 'original' | 'detail' | 'smart'
+export type RegionReferenceQuality = ReferenceQuality | 'compact4k'
 const requestCopies = new WeakMap<InputImage, Map<number, Promise<InputImage>>>()
 
 /** Explicit request copies; the workspace continues to hold original bytes. */
-export function optimizeReferenceForRequest(image: InputImage, quality: ReferenceQuality): Promise<InputImage> {
+export function optimizeReferenceForRequest(image: InputImage, quality: RegionReferenceQuality): Promise<InputImage> {
   const key = toRaw(image)
   if (quality === 'original' || !['image/png', 'image/jpeg', 'image/webp'].includes(key.mimeType)) return Promise.resolve(key)
-  const max = quality === 'detail' ? 2048 : 1600
+  const max = quality === 'compact4k' ? 4096 : quality === 'detail' ? 2048 : 1600
   let entries = requestCopies.get(key)
   if (!entries) { entries = new Map(); requestCopies.set(key, entries) }
   const cached = entries.get(max)
