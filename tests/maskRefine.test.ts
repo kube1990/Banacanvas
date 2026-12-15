@@ -17,8 +17,17 @@ describe('mask refinement',()=>{
   it('handles two-dimensional boundaries',()=>{
     expect(alpha(refineMaskAlpha(mask([0,0,0,0,255,0,0,0,0]),mask(Array(9).fill(0)),3,3,1))).toEqual([0,255,0,255,255,255,0,255,0])
   })
+  it('contracts a 3x3 solid mask to its center',()=>{
+    expect(alpha(refineMaskAlpha(mask(Array(9).fill(255)),mask(Array(9).fill(0)),3,3,-1))).toEqual([0,0,0,0,255,0,0,0,0])
+  })
+  it('contracts around a hole and preserves explicit protection',()=>{
+    const a=Array(25).fill(255);a[12]=0
+    const p=Array(25).fill(0);p[6]=255
+    const out=alpha(refineMaskAlpha(mask(a),mask(p),5,5,-1))
+    expect(out.filter(Boolean).length).toBe(3)
+  })
   it('rejects invalid grid and expansion',()=>{
     expect(()=>refineMaskAlpha(mask([0]),mask([0]),2,1,0)).toThrow('size')
-    expect(()=>refineMaskAlpha(mask([0]),mask([0]),1,1,65)).toThrow('Expansion')
+    expect(()=>refineMaskAlpha(mask([0]),mask([0]),1,1,129)).toThrow('Expansion')
   })
 })
