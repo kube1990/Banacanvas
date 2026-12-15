@@ -26,6 +26,8 @@ import RegionEditor from './components/RegionEditor.vue'
 const RegionPixelLock = defineAsyncComponent(() => import('./components/RegionPixelLock.vue'))
 const LocalPixelLock = defineAsyncComponent(() => import('./components/LocalPixelLock.vue'))
 const showLocalPixelLock=ref(false)
+const MaskStudio=defineAsyncComponent(()=>import('./components/MaskStudio.vue'))
+const showMaskStudio=ref(false)
 import Toast from './components/Toast.vue'
 
 const ApiKeyDialog = defineAsyncComponent(() => import('./components/ApiKeyDialog.vue'))
@@ -1019,6 +1021,8 @@ function handleHistorySelect(entry: HistoryEntry) {
             <button v-if="canRegionEdit && resultImage && !loading && !errorMessage && !batchResults.length" type="button" class="mb-3 w-full rounded-lg bg-violet-600 px-4 py-2 font-medium text-white hover:bg-violet-700" @click="openRegionEditor">Edit Region</button>
             <details class="mb-3 rounded-lg border border-gray-300 p-2 dark:border-gray-700">
               <summary class="cursor-pointer text-sm font-medium">Local Studio · free</summary>
+              <button type="button" :disabled="loading" class="mt-2 w-full rounded-lg bg-violet-600 px-4 py-3 font-medium text-white" @click="showMaskStudio=true">Open Mask Studio · free</button>
+              <MaskStudio v-if="showMaskStudio" :initial="resultImage&&resultMimeType?{base64:resultImage,mimeType:resultMimeType}:undefined" @close="showMaskStudio=false"/>
               <button type="button" :disabled="loading" class="mt-2 w-full rounded-lg border border-violet-500 px-4 py-2 text-sm disabled:opacity-40" @click="showLocalPixelLock=!showLocalPixelLock">{{showLocalPixelLock?'Close':'Open'}} Local Pixel Lock recovery</button>
               <LocalPixelLock v-if="showLocalPixelLock"/>
               <button type="button" :disabled="loading" class="mt-2 w-full rounded-lg border border-violet-500 px-4 py-2 font-medium text-violet-600 dark:text-violet-300 disabled:opacity-40" @click="openLocalAssetLibrary = false; showLocalLayers = true">Open Local Layer Editor</button>
