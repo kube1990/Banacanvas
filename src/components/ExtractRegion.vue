@@ -11,6 +11,10 @@ const image=ref<HTMLImageElement|null>(null), stage=ref<HTMLDivElement|null>(nul
 const loaded=ref(false),busy=ref(false),error=ref(''),status=ref('')
 const dims=ref({w:1,h:1}),region=shallowRef<PixelRegion>({x:0,y:0,width:0,height:0})
 const factor=ref(1)
+const ratio=ref('free')
+function ratioPair(){return ratio.value==='free'?null:ratio.value.split(':').map(Number)}
+function fitRatio(){const pair=ratioPair();if(!pair||!loaded.value)return;const [a,b]=pair as [number,number];const r=region.value;const k=Math.floor(Math.min((r.width||dims.value.w)/a,(r.height||dims.value.h)/b));if(k<1){region.value={x:0,y:0,width:0,height:0};return}const width=k*a,height=k*b;region.value={x:Math.max(0,Math.min(dims.value.w-width,Math.round(r.x+(r.width-width)/2))),y:Math.max(0,Math.min(dims.value.h-height,Math.round(r.y+(r.height-height)/2))),width,height}}
+function ratioRegion(a:Point,b:Point){const pair=ratioPair();if(!pair)return pixelRegion(a,b,dims.value.w,dims.value.h);const [rw,rh]=pair as [number,number];const sx=b.x<a.x?-1:1,sy=b.y<a.y?-1:1;const ax=Math.round(a.x),ay=Math.round(a.y);const roomX=sx<0?ax:dims.value.w-ax,roomY=sy<0?ay:dims.value.h-ay;const k=Math.max(0,Math.floor(Math.min(Math.max(Math.abs(b.x-a.x)/rw,Math.abs(b.y-a.y)/rh),roomX/rw,roomY/rh)));return pixelRegion({x:ax,y:ay},{x:ax+sx*k*rw,y:ay+sy*k*rh},dims.value.w,dims.value.h)}
 const viewport=ref<{width:number;height:number;top:number;left:number}|null>(null)
 function syncViewport(){const v=window.visualViewport;viewport.value=v?{width:v.width,height:v.height,top:v.offsetTop,left:v.offsetLeft}:null}
 const style=computed(()=>{const v=viewport.value;return v?{top:v.top+'px',left:v.left+'px',width:v.width+'px',height:v.height+'px',right:'auto',bottom:'auto'}:{height:'100dvh'}})
@@ -31,7 +35,7 @@ function flushMove(){
   const p=point(coords),r=d.original
   if(d.mode==='move'){
     region.value={...r,x:Math.round(Math.max(0,Math.min(dims.value.w-r.width,r.x+p.x-d.start.x))),y:Math.round(Math.max(0,Math.min(dims.value.h-r.height,r.y+p.y-d.start.y)))}
-  }else region.value=pixelRegion(d.mode==='new'?d.start:d.anchor,p,dims.value.w,dims.value.h)
+  }else region.value=ratioRegion(d.mode==='new'?d.start:d.anchor,p)
 }
 function onLoad(){
   const img=image.value
@@ -67,7 +71,7 @@ function end(e:PointerEvent){
   flushMove()
   drag=null
 }
-function full(){region.value={x:0,y:0,width:dims.value.w,height:dims.value.h};status.value=''}
+function full(){region.value={x:0,y:0,width:dims.value.w,height:dims.value.h};fitRatio();status.value=''}
 async function save(destination:'download'|'add'|'replace'){
   if(!image.value||!output.value||busy.value||drag||destination==='add'&&!props.canAddReference||destination==='replace'&&!props.replaceReferenceNumber)return
   busy.value=true;error.value='';status.value='Preparing crop…'
@@ -116,7 +120,7 @@ onBeforeUnmount(()=>{disposed=true;cancelMove();drag=null;window.visualViewport?
         </div>
       </div>
       <footer class="shrink-0 space-y-2 border-t border-gray-700 bg-gray-950 p-2" style="padding-bottom:max(8px,env(safe-area-inset-bottom))">
-        <div class="flex flex-wrap items-center gap-2 text-xs"><span>{{region.width}} × {{region.height}} px</span><button type="button" :disabled="busy||!loaded" class="rounded border px-2 py-1" @click="full">Full image</button><label class="ml-auto">Scale <select v-model.number="factor" :disabled="busy" class="rounded border bg-gray-900 p-1"><option v-for="f in [1,2,3,4]" :key="f" :value="f">×{{f}}</option></select></label></div>
+        <div class="flex flex-wrap items-center gap-2 text-xs"><span>{{region.width}} × {{region.height}} px</span><button type="button" :disabled="busy||!loaded" class="rounded border px-2 py-1" @click="full">Full image</button><label>Aspect <select v-model="ratio" :disabled="busy||!loaded" class="rounded border bg-gray-900 p-1" @change="fitRatio"><option v-for="r in ['free','1:1','9:16','16:9','4:5','5:4','3:4','4:3','2:3','3:2']" :key="r" :value="r">{{r==='free'?'Free':r}}</option></select></label><label class="ml-auto">Scale <select v-model.number="factor" :disabled="busy" class="rounded border bg-gray-900 p-1"><option v-for="f in [1,2,3,4]" :key="f" :value="f">×{{f}}</option></select></label></div>
         <p class="text-xs text-gray-400">{{output ? 'Crop output: '+output.width+' × '+output.height+' px' : 'Reduce area or scale (max 32 MP / 8192 px)'}} · ×1 keeps source pixels; ×2–4 interpolate, no new detail.</p>
         <p class="text-xs text-gray-400">When adding or replacing: {{ smartCompression ? 'Smart quality (large PNGs may be resized / JPEG-compressed)' : 'Original PNG quality' }}. Save PNG always exports the selected crop without Smart Compression. No paid AI request.</p>
         <p v-if="error" class="text-sm text-red-400" role="alert">{{error}}</p><p v-if="status" role="status" class="text-xs text-green-400">{{status}}</p>
