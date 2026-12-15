@@ -11,7 +11,7 @@ import { allowFeedbackPaint, referenceBytes, prepareReferenceFile, optimizeRefer
 const props = defineProps<{ source: { base64: string; mimeType: string } }>()
 const emit = defineEmits<{
   (e: 'close'): void
-  (e: 'apply', payload: { annotated: string; annotationMimeType: string; instruction: string; width: number; height: number; references: InputImage[]; nativeMask?: { base: string; mask: string }; lockMask?: string }): void
+  (e: 'apply', payload: { annotated: string; annotationMimeType: string; instruction: string; width: number; height: number; references: InputImage[]; nativeMask?: { base: string; mask: string }; lockMask?: string; lockProtection?: string }): void
 }>()
 type Point = { x: number; y: number }
 type Stroke = { tool: 'brush' | 'eraser' | 'rectangle'; points: Point[]; size: number }
@@ -270,7 +270,7 @@ async function apply(mode: 'annotated' | 'native', previewOnly = false) {
       }
       checkInlineBudget([base.base64,binaryMask.base64],promptSnapshot)
       if (previewOnly) return
-      if (!disposed) emit('apply', { annotated: '', annotationMimeType: 'image/png', instruction: promptSnapshot, width: mask.width, height: mask.height, references: [], nativeMask: { base: base.base64, mask: binaryMask.base64 }, lockMask })
+      if (!disposed) emit('apply', { annotated: '', annotationMimeType: 'image/png', instruction: promptSnapshot, width: mask.width, height: mask.height, references: [], nativeMask: { base: base.base64, mask: binaryMask.base64 }, lockMask, lockProtection: lockRequested ? studioProtection.value : undefined })
       return
     }
     const canvas = document.createElement('canvas'); scratch.push(canvas)
@@ -285,11 +285,11 @@ async function apply(mode: 'annotated' | 'native', previewOnly = false) {
     const annotated = await encodeCanvas(canvas, compact ? 'image/jpeg' : 'image/png')
     checkInlineBudget([props.source.base64,annotated.base64,...refSnapshot.map(r=>r.base64)],promptSnapshot)
     if (previewOnly) return
-    if (!disposed) emit('apply', { annotated: annotated.base64, annotationMimeType: annotated.mimeType, instruction: promptSnapshot, width, height, references: refSnapshot, lockMask })
+    if (!disposed) emit('apply', { annotated: annotated.base64, annotationMimeType: annotated.mimeType, instruction: promptSnapshot, width, height, references: refSnapshot, lockMask, lockProtection: lockRequested ? studioProtection.value : undefined })
   } catch (e) { if (!disposed) error.value = e instanceof Error ? e.message : String(e) }
   finally { for (const canvas of scratch) canvas.width = canvas.height = 0; preparing.value = false }
 }
-function onKey(e: KeyboardEvent) { if (e.key === 'Escape') { e.stopPropagation(); emit('close') } }
+function onKey(e: KeyboardEvent) { if (e.key === 'Escape') { e.stopPropagation(); if(studioOpen.value)studioOpen.value=false;else emit('close') } }
 onMounted(() => { document.addEventListener('keydown',onKey,true); if (image.value?.complete) initialize() })
 onBeforeUnmount(() => { disposed = true; cancelRedraw(); document.removeEventListener('keydown',onKey,true) })
 </script>
