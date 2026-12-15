@@ -4,8 +4,8 @@ import {refineMaskAlpha} from '../maskRefine'
 type Img={base64:string;mimeType:string}
 type Point={x:number;y:number}
 type Stroke={mode:'edit'|'erase'|'protect'|'unprotect';size:number;points:Point[]}
-const props=defineProps<{source:Img;edited:Img;mask:string}>()
-const emit=defineEmits<{(e:'apply',mask:string):void;(e:'close'):void}>()
+const props=defineProps<{source:Img;edited:Img;mask:string;protection:string}>()
+const emit=defineEmits<{(e:'apply',mask:string,protection:string):void;(e:'close'):void}>()
 const bg=ref<'source'|'edited'>('edited'), mode=ref<Stroke['mode']>('edit')
 const size=ref(25), radius=ref(0), ready=ref(false),error=ref(''),busy=ref(false)
 const overlay=ref<HTMLCanvasElement|null>(null)
@@ -13,7 +13,7 @@ const count=ref(0), active=ref<Stroke|null>(null)
 const strokes:Stroke[]=[]
 let pointer:number|null=null,disposed=false
 let frame=0
-const edit=document.createElement('canvas'), protect=document.createElement('canvas'), base=document.createElement('canvas')
+const edit=document.createElement('canvas'), protect=document.createElement('canvas'), base=document.createElement('canvas'), baseProtect=document.createElement('canvas')
 let w=0,h=0
 function url(i:Img){return 'data:'+i.mimeType+';base64,'+i.base64}
 function load(src:string){return new Promise<HTMLImageElement>((resolve,reject)=>{const i=new Image();i.onload=()=>resolve(i);i.onerror=()=>reject(new Error('Mask editor could not decode image'));i.src=src})}
@@ -32,7 +32,7 @@ function paint(s:Stroke){
 function rebuild(){
   if(!overlay.value||!ready.value)return
   ctx(edit).clearRect(0,0,w,h);ctx(edit).drawImage(base,0,0)
-  ctx(protect).clearRect(0,0,w,h)
+  ctx(protect).clearRect(0,0,w,h);ctx(protect).drawImage(baseProtect,0,0)
   for(const s of strokes)paint(s)
   if(active.value)paint(active.value)
   const c=ctx(overlay.value);c.clearRect(0,0,w,h);c.globalAlpha=.45;c.drawImage(edit,0,0);c.globalAlpha=.72;c.drawImage(protect,0,0);c.globalAlpha=1
@@ -56,7 +56,7 @@ async function apply(){
     let selected=0;for(let i=3;i<data.length;i+=4)if(data[i])selected++
     if(!selected||selected===w*h)throw new Error('Keep both editable and protected pixels.')
     const c=document.createElement('canvas');c.width=w;c.height=h
-    try{const x=ctx(c),pixels=x.createImageData(w,h);pixels.data.set(data);x.putImageData(pixels,0,0);const encoded=c.toDataURL('image/png');if(!encoded.startsWith('data:image/png;base64,'))throw new Error('Mask encoding failed');emit('apply',encoded.split(',')[1]!)}
+    try{const x=ctx(c),pixels=x.createImageData(w,h);pixels.data.set(data);x.putImageData(pixels,0,0);const encoded=c.toDataURL('image/png');if(!encoded.startsWith('data:image/png;base64,'))throw new Error('Mask encoding failed');emit('apply',encoded.split(',')[1]!,protect.toDataURL('image/png').split(',')[1]!)}
     finally{c.width=c.height=0}
   }catch(e){error.value=e instanceof Error?e.message:String(e)}
   finally{busy.value=false}
@@ -65,16 +65,18 @@ onMounted(async()=>{
   try{
     const s=await load(url(props.source))
     const m=props.mask?await load('data:image/png;base64,'+props.mask):null
+    const protection=props.protection?await load('data:image/png;base64,'+props.protection):null
     if(disposed||!overlay.value)return
     const scale=Math.min(1,2048/Math.max(s.naturalWidth,s.naturalHeight))
     w=m?.naturalWidth||Math.max(1,Math.round(s.naturalWidth*scale));h=m?.naturalHeight||Math.max(1,Math.round(s.naturalHeight*scale))
     if(w*h>4500000||Math.abs((w/h)/(s.naturalWidth/s.naturalHeight)-1)>0.01)throw new Error('Mask grid incompatible with source.')
-    for(const c of [edit,protect,base,overlay.value]){c.width=w;c.height=h}
+    for(const c of [edit,protect,base,baseProtect,overlay.value]){c.width=w;c.height=h}
     if(m)ctx(base).drawImage(m,0,0)
+    if(protection)ctx(baseProtect).drawImage(protection,0,0,w,h)
     ready.value=true;rebuild()
   }catch(e){error.value=e instanceof Error?e.message:String(e)}
 })
-onBeforeUnmount(()=>{disposed=true;if(frame)cancelAnimationFrame(frame);for(const c of [edit,protect,base])c.width=c.height=0})
+onBeforeUnmount(()=>{disposed=true;if(frame)cancelAnimationFrame(frame);for(const c of [edit,protect,base,baseProtect])c.width=c.height=0})
 </script>
 <template>
   <div class="space-y-2 rounded border border-violet-500 p-2">
