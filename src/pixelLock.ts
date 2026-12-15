@@ -35,7 +35,7 @@ function png(c:HTMLCanvasElement):Promise<Blob> {
 export async function compositePixelLock(source:LocalImage, edited:LocalImage, mask:LocalImage) {
   const [a,b,m]=await Promise.all([load(source),load(edited),load(mask)])
   const w=a.naturalWidth,h=a.naturalHeight
-  if(!w||!h||w*h>18000000) throw new Error('Pixel Lock supports up to 18 megapixels per source to limit memory use.')
+  if(!w||!h||w*h>12000000) throw new Error('Pixel Lock supports up to 12 megapixels per source to limit memory use.')
   if(Math.abs((b.naturalWidth/b.naturalHeight)/(w/h)-1)>0.01 ||
      Math.abs((m.naturalWidth/m.naturalHeight)/(w/h)-1)>0.01) throw new Error('Aspect ratio mismatch. Pixel Lock cannot align these images.')
   const out=canvas(w,h), tmp=canvas(w,h)
@@ -52,8 +52,9 @@ export async function compositePixelLock(source:LocalImage, edited:LocalImage, m
     tmp.ctx.drawImage(m,0,0,w,h)
     const alpha=tmp.ctx.getImageData(0,0,w,h)
     const result=blendLockedPixels(original.data,edit.data,alpha.data)
-    original.data.set(result.output)
-    out.ctx.putImageData(original,0,0)
+    const composed=out.ctx.createImageData(w,h)
+    composed.data.set(result.output)
+    out.ctx.putImageData(composed,0,0)
     const blob=await png(out.c)
     // Confirm protected RGB in the decoded exported PNG, not only the in-memory array.
     const bitmap=await createImageBitmap(blob)
