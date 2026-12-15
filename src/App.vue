@@ -23,6 +23,7 @@ import GenerationPanel from './components/GenerationPanel.vue'
 import ParameterPanel from './components/ParameterPanel.vue'
 import ImageDisplay from './components/ImageDisplay.vue'
 import RegionEditor from './components/RegionEditor.vue'
+const RegionPixelLock = defineAsyncComponent(() => import('./components/RegionPixelLock.vue'))
 import Toast from './components/Toast.vue'
 
 const ApiKeyDialog = defineAsyncComponent(() => import('./components/ApiKeyDialog.vue'))
@@ -145,6 +146,10 @@ const extractReferenceIndex = computed(() => extractSource.value?.referenceId
 const selectedReferenceIndex = computed(() => referenceToolsSource.value
   ? inputImages.value.findIndex(image => image.id === referenceToolsSource.value?.id) : -1)
 const regionBefore = ref<{ base64: string; mimeType: string } | null>(null)
+const regionLock = shallowRef<{ source: {base64:string;mimeType:string}; edited: {base64:string;mimeType:string}; mask:string; id:string } | null>(null)
+function captureRegionLock(source: {base64:string;mimeType:string}, mask?:string) {
+  if(mask && resultImage.value && resultMimeType.value && resultIdentity.value && !errorMessage.value && !batchResults.value.length) regionLock.value={source,edited:{base64:resultImage.value,mimeType:resultMimeType.value},mask,id:resultIdentity.value.id}
+}
 const lastEditInputs = ref<{ kind: string; images: ReturnType<typeof describeEditInputs>; totalBytes: number } | null>(null)
 function recordEditInputs(kind: string, inputs: InputImage[], roles: string[]) {
   const images = describeEditInputs(inputs, roles)
@@ -178,11 +183,12 @@ function openRegionEditor() {
     regionSource.value = { base64: resultImage.value, mimeType: resultMimeType.value }
   }
 }
-async function applyRegionEdit(payload: { annotated: string; annotationMimeType: string; instruction: string; width: number; height: number; references: InputImage[]; nativeMask?: { base: string; mask: string } }) {
+async function applyRegionEdit(payload: { annotated: string; annotationMimeType: string; instruction: string; width: number; height: number; references: InputImage[]; nativeMask?: { base: string; mask: string }; lockMask?: string }) {
   const source = regionSource.value
   if (!source || loading.value || !canRegionEdit.value) return
   if (!apiKeyStore.hasGeminiKey) { regionSource.value = null; showApiKeyDialog.value = true; return }
   regionBefore.value = source
+  regionLock.value = null
   regionSource.value = null
   if (payload.nativeMask) {
     const inputs = [payload.nativeMask.base, payload.nativeMask.mask].map(base64 => ({ id: crypto.randomUUID(), base64, mimeType: 'image/png' }))
@@ -194,6 +200,7 @@ async function applyRegionEdit(payload: { annotated: string; annotationMimeType:
       inputImages: inputs,
       referenceDiagnostics: recordEditInputs('Native Hard Mask', inputs, ['Base image', 'Binary mask']),
     })
+    captureRegionLock(source,payload.lockMask)
     return
   }
   const inputs: InputImage[] = [{ ...source, id: crypto.randomUUID() }, { base64: payload.annotated, mimeType: payload.annotationMimeType, id: crypto.randomUUID() }, ...payload.references.slice(0, 12)]
@@ -203,6 +210,7 @@ async function applyRegionEdit(payload: { annotated: string; annotationMimeType:
     inputImages: inputs,
     referenceDiagnostics: recordEditInputs('Annotated Edit', inputs, ['Original edit target', 'Marked guide', ...payload.references.map((_, index) => 'Technical reference ' + (index + 1))]),
   })
+  captureRegionLock(source,payload.lockMask)
 }
 
 function describeEditInputs(inputs: InputImage[], roles: string[]) {
@@ -1032,11 +1040,12 @@ function handleHistorySelect(entry: HistoryEntry) {
               :reference-limit="maxReferenceImages"
               :can-replace-references="!loading && !referenceImagesBusy && maxReferenceImages > 0"
               :reference-count="inputImages.length"
-              @clear="regionBefore = null; clearResult()"
+              @clear="regionBefore = null; regionLock = null; clearResult()"
               @add-reference="addResultToReferences"
               @replace-references="useResultAsOnlyReference"
               @extract-region="(base64,mimeType)=>extractSource={base64,mimeType}"
             />
+            <RegionPixelLock v-if="regionLock && !loading && resultIdentity?.id === regionLock.id && resultImage === regionLock.edited.base64" :key="regionLock.id" :source="regionLock.source" :edited="regionLock.edited" :mask="regionLock.mask" />
             <details v-if="regionBefore && !loading" class="mt-4 rounded-lg border border-gray-300 p-3 dark:border-gray-700">
               <summary class="cursor-pointer font-medium">Original before region edit</summary>
               <img :src="`data:${regionBefore.mimeType};base64,${regionBefore.base64}`" alt="Original before edit" class="mt-2 w-full rounded-lg" />
