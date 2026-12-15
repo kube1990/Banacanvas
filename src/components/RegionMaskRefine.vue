@@ -41,7 +41,7 @@ function redraw(){if(!frame)frame=requestAnimationFrame(()=>{frame=0;rebuild()})
 function point(e:PointerEvent){const r=overlay.value!.getBoundingClientRect();return {x:Math.max(0,Math.min(w,(e.clientX-r.left)*w/r.width)),y:Math.max(0,Math.min(h,(e.clientY-r.top)*h/r.height))}}
 function start(e:PointerEvent){if(!ready.value||busy.value||active.value||(e.pointerType==='mouse'&&e.button!==0))return;pointer=e.pointerId;overlay.value!.setPointerCapture(e.pointerId);active.value={mode:mode.value,size:size.value*w/overlay.value!.getBoundingClientRect().width,points:[point(e)]};redraw()}
 function move(e:PointerEvent){if(active.value&&pointer===e.pointerId){active.value.points.push(point(e));redraw()}}
-function finish(e:PointerEvent){if(!active.value||pointer!==e.pointerId)return;active.value.points.push(point(e));strokes.push(active.value);active.value=null;pointer=null;count.value=strokes.length;redraw()}
+function finish(e:PointerEvent){if(!active.value||pointer!==e.pointerId)return;const q=point(e),last=active.value.points.at(-1);if(!last||q.x!==last.x||q.y!==last.y)active.value.points.push(q);strokes.push(active.value);active.value=null;pointer=null;count.value=strokes.length;redraw()}
 function cancel(){active.value=null;pointer=null;redraw()}
 function undo(){if(busy.value||active.value)return;strokes.pop();count.value=strokes.length;redraw()}
 function reset(){if(busy.value||active.value)return;strokes.length=0;count.value=0;radius.value=0;redraw()}
@@ -64,6 +64,8 @@ async function apply(){
 onMounted(async()=>{
   try{
     const s=await load(url(props.source))
+    const ai=await load(url(props.edited))
+    if(Math.abs((ai.naturalWidth/ai.naturalHeight)/(s.naturalWidth/s.naturalHeight)-1)>0.01)throw new Error('Original and Raw AI aspect ratios differ. Use matching uncropped images.')
     const m=props.mask?await load('data:image/png;base64,'+props.mask):null
     const protection=props.protection?await load('data:image/png;base64,'+props.protection):null
     if(disposed||!overlay.value)return
