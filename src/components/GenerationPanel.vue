@@ -151,7 +151,7 @@ function addImportedImage(image: InputImage) {
 
 function addFiles(files: Iterable<File>) {
   if (!canAddMore.value) return
-  const candidates = Array.from(files).filter((file) => file.type.startsWith('image/'))
+  const candidates = Array.from(files)
   if (candidates.length) emit('importFiles', candidates)
 }
 

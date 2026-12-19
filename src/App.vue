@@ -360,7 +360,7 @@ function cancelReferenceImports() {
 // Reference uploads edit the next request's workspace, not the immutable in-flight snapshot.
 // Opening Android's picker can trigger background recovery and transient loading.
 function queueReferenceFiles(files: File[]) {
-  const candidates = files.filter(file => file.type.startsWith('image/'))
+  const candidates = files.slice()
   if (!candidates.length) return
   const epoch = importEpoch
   const resizePng = autoResizeUploads.value
@@ -377,7 +377,7 @@ function queueReferenceFiles(files: File[]) {
         inputImages.value = [...inputImages.value, image]
         if (first) handleFirstImageAdded(image.id)
       } catch {
-        if (epoch === importEpoch) showToast(t('referenceImageDecodeFailed'), 'error')
+        if (epoch === importEpoch) showToast(file.name + ' — ' + t('referenceImageDecodeFailed'), 'error')
       }
     }
   }).catch(() => {
@@ -422,7 +422,7 @@ function handlePaste(event: ClipboardEvent) {
   if (referenceToolsSource.value || extractSource.value || regionSource.value || showLocalLayers.value || showHistory.value || showModelCatalog.value || isEditableTarget(event.target)) return
 
   const files = event.clipboardData?.files
-  if (!files?.length || !Array.from(files).some((file) => file.type.startsWith('image/'))) return
+  if (!files?.length || !Array.from(files).some(file => !file.type || file.type === 'application/octet-stream' || file.type.startsWith('image/'))) return
 
   event.preventDefault()
   const panel = window.matchMedia('(min-width: 768px)').matches

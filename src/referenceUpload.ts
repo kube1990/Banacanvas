@@ -125,9 +125,34 @@ async function fallback(job: Job): Promise<Reply> {
   }
 }
 
+// Bound the main-thread path as well. One stalled decoder must not block later imports.
+function withDeadline<T>(task: Promise<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Reference processing timed out')), 30000)
+    task.then(value => { clearTimeout(timer); resolve(value) },
+      error => { clearTimeout(timer); reject(error) })
+  })
+}
+
+// Some Android document providers return an empty or generic MIME type.
+async function identifyImage(file: File): Promise<File> {
+  if (!file.size) throw new Error('Empty file')
+  if (file.type.startsWith('image/') && file.type !== 'image/*') return file
+  const bytes = new Uint8Array(await withDeadline(file.slice(0, 12).arrayBuffer()))
+  const sig = String.fromCharCode(...bytes)
+  let type = ''
+  if (sig.startsWith('\x89PNG\r\n\x1a\n')) type = 'image/png'
+  else if (sig.startsWith('\xff\xd8\xff')) type = 'image/jpeg'
+  else if (sig.startsWith('RIFF') && sig.slice(8) === 'WEBP') type = 'image/webp'
+  else if (/^GIF8[79]a/.test(sig)) type = 'image/gif'
+  else if (/^....ftypavi[fs]/s.test(sig)) type = 'image/avif'
+  if (!type) throw new Error('Unknown image format')
+  return new File([file], file.name, { type, lastModified: file.lastModified })
+}
+
 function prepare(job: Job) {
   const result = queue.then(async () => {
-    try { return await runWorker(job) } catch { return fallback(job) }
+    try { return await runWorker(job) } catch { return withDeadline(fallback(job)) }
   })
   queue = result.catch(() => undefined)
   return result
@@ -135,6 +160,7 @@ function prepare(job: Job) {
 
 export async function prepareReferenceFile(file: File, autoResizePng = false): Promise<InputImage> {
   const start = performance.now()
+  file = await identifyImage(file)
   const reply = await prepare({ file, autoResizePng })
   if (!reply.base64) throw new Error('Image read failed')
   const image = { id: crypto.randomUUID(), base64: reply.base64, mimeType: reply.outputMimeType || file.type }
@@ -148,6 +174,7 @@ export function getReferencePreview(image: InputImage): Promise<ReferencePreview
   const cached = previews.get(key)
   if (cached) return cached
   const pending = prepare({ base64: key.base64, mimeType: key.mimeType }).then(result => result.preview)
+  void pending.catch(() => { if (previews.get(key) === pending) previews.delete(key) })
   previews.set(key, pending)
   return pending
 }
