@@ -30,11 +30,14 @@ self.onmessage = async ({ data }) => {
         ctx.imageSmoothingEnabled = true
         ctx.imageSmoothingQuality = 'high'
         ctx.drawImage(bitmap, 0, 0, width, height)
+        bitmap.close()
         // Inspect actual alpha, not just the PNG color type. Preserve transparent assets.
-        const rgba = ctx.getImageData(0, 0, width, height).data
         let opaque = true
-        for (let i = 3; i < rgba.length; i += 4) {
-          if (rgba[i] !== 255) { opaque = false; break }
+        for (let y = 0; opaque && y < height; y += 64) {
+          const rgba = ctx.getImageData(0, y, width, Math.min(64, height - y)).data
+          for (let i = 3; i < rgba.length; i += 4) {
+            if (rgba[i] !== 255) { opaque = false; break }
+          }
         }
         if (opaque) {
           const jpeg = await resized.convertToBlob({ type: 'image/jpeg', quality: 0.95 })
@@ -86,17 +89,20 @@ self.onmessage = async ({ data }) => {
       }
       timings.resizeMs = performance.now() - start
       start = performance.now()
-      const raw = file || (optimizeMax && payload !== original) ? await readDataUrl(payload) : undefined
-      timings.readMs = performance.now() - start
-      start = performance.now()
       const scale = Math.min(1, 160 / Math.max(width, height))
       const canvas = new OffscreenCanvas(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)))
       const ctx = canvas.getContext('2d')
       if (!ctx) throw new Error('Thumbnail canvas unavailable')
       ctx.drawImage(display, 0, 0, canvas.width, canvas.height)
+      bitmap.close()
+      if (display !== bitmap) display.width = display.height = 0
       const thumbnail = await readDataUrl(await canvas.convertToBlob({ type: 'image/png' }))
       timings.thumbnailMs = performance.now() - start
-      self.postMessage({ id, base64: raw?.slice(raw.indexOf(',') + 1), preview: { width, height, thumbnail }, timings, originalWidth, originalHeight, outputBytes: payload.size, outputMimeType: payload.type })
+      canvas.width = canvas.height = 0
+      start = performance.now()
+      const raw = !file && optimizeMax && payload !== original ? await readDataUrl(payload) : undefined
+      timings.readMs = performance.now() - start
+      self.postMessage({ id, importedBlob: file ? payload : undefined, base64: raw?.slice(raw.indexOf(',') + 1), preview: { width, height, thumbnail }, timings, originalWidth, originalHeight, outputBytes: payload.size, outputMimeType: payload.type })
     } finally { bitmap.close() }
   } catch (error) { self.postMessage({ id, error: String(error) }) }
 }

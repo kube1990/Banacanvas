@@ -78,6 +78,7 @@ function onProviderChange(provider: Provider) {
 }
 
 const dragOver = ref(false)
+const documentInput = ref<HTMLInputElement>()
 const fileInput = ref<HTMLInputElement>()
 const showFullscreenPrompt = ref(false)
 const showModifyDialog = ref(false)
@@ -426,9 +427,12 @@ function onGripCancel(event: PointerEvent) {
           <div v-else class="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3">
             <div class="mb-3 flex flex-wrap gap-2">
               <button type="button" :disabled="!canAddMore" class="min-h-12 flex-1 rounded-lg bg-violet-600 px-3 font-medium text-white disabled:opacity-40" @click="openFilePicker">+ Add images</button>
+              <button type="button" :disabled="!canAddMore || referenceImagesBusy" class="min-h-12 rounded-lg border px-3 disabled:opacity-40" @click="documentInput?.click()">Files · 1</button>
               <button type="button" :disabled="!canAddMore || !canReadClipboard" :title="clipboardButtonTitle" class="min-h-12 rounded-lg border px-3 disabled:opacity-40" @click="importFromClipboard">Paste</button>
               <button v-if="inputImages.length" type="button" :disabled="loading || requestPreparing || referenceImagesBusy" class="min-h-12 rounded-lg border px-3 text-red-600 disabled:opacity-40" @click="clearAllImages">Clear all</button>
             </div>
+            <!-- Generic document picker for a single file. Validate on import. -->
+            <input ref="documentInput" type="file" class="hidden" @change="handleFileSelect" />
             <input ref="fileInput" type="file" accept="image/*" multiple class="hidden" @change="handleFileSelect" />
             <p v-if="importingReferences" role="status" aria-live="polite" class="mb-2 text-sm text-violet-600 dark:text-violet-400">Preparing reference images…</p>
             <p v-if="!inputImages.length" class="mb-3 rounded-lg border border-dashed p-5 text-center text-sm text-gray-500">Add one or more photos. The first becomes REF 1, the next REF 2, and so on.</p>
